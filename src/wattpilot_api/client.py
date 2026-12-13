@@ -92,6 +92,8 @@ class Wattpilot:
         self._all_props: dict[str, Any] = {}
         self._all_props_initialized = False
         self._session_ready = False
+        self._session_id = 0
+        self._last_message_at: datetime.datetime | None = None
 
         self._connected_event = asyncio.Event()
         self._initialized_event = asyncio.Event()
@@ -289,6 +291,7 @@ class Wattpilot:
 
     def _reset_dynamic_state(self) -> None:
         """Clear cached dynamic properties while preserving static device identity."""
+        self._last_message_at = None
         self._all_props.clear()
         self._voltage1 = None
         self._voltage2 = None
@@ -362,6 +365,16 @@ class Wattpilot:
     @property
     def connected(self) -> bool:
         return self._connected
+
+    @property
+    def session_id(self) -> int:
+        """Monotonic session counter incremented on each successful authentication."""
+        return self._session_id
+
+    @property
+    def last_message_at(self) -> datetime.datetime | None:
+        """UTC timestamp of the last valid decoded JSON WebSocket message, or None."""
+        return self._last_message_at
 
     @property
     def serial(self) -> str:
@@ -1106,6 +1119,7 @@ class Wattpilot:
     async def _handle_message(self, raw: str) -> None:
         _LOGGER.debug("Message received: %s", raw)
         msg = json.loads(raw)
+        self._last_message_at = datetime.datetime.now(datetime.UTC)
 
         # Fire raw message callbacks
         for cb in self._message_callbacks:
@@ -1196,6 +1210,7 @@ class Wattpilot:
         await self._send(response)
 
     def _on_auth_success(self, msg: SimpleNamespace) -> None:
+        self._session_id += 1
         self._connected = True
         self._connected_event.set()
         _LOGGER.info("Authentication successful")

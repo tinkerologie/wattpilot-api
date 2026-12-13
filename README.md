@@ -144,6 +144,8 @@ async with Wattpilot("192.168.1.100", "password") as wp:
 | Property | Type | Description |
 |---|---|---|
 | `wp.connected` | `bool` | Connection status |
+| `wp.session_id` | `int` | Monotonic session counter (increments on each `authSuccess`, preserved across disconnects) |
+| `wp.last_message_at` | `datetime \| None` | UTC timestamp of the last valid decoded JSON WebSocket message (`None` when disconnected) |
 | `wp.serial` | `str` | Device serial number |
 | `wp.name` | `str` | Device name |
 | `wp.manufacturer` | `str` | Manufacturer ("fronius") |
@@ -196,9 +198,9 @@ unsub()
 ```
 
 When a connection drops or `disconnect()` is called, dynamic properties (`all_properties`,
-`allow_charging`, `power`, `car_connected`, etc.) are immediately cleared/reset to `None`
-while static device identity metadata (`serial`, `name`, `hostname`, `manufacturer`,
-`device_type`, `version`, `firmware`) is preserved.
+`allow_charging`, `power`, `car_connected`, `last_message_at`, etc.) are immediately
+cleared/reset to `None` while `session_id` and static device identity metadata (`serial`,
+`name`, `hostname`, `manufacturer`, `device_type`, `version`, `firmware`) are preserved.
 
 Async `on_message` callbacks run inline in the receive loop. Do not `await` a command
 (such as `set_property`) inside one: its acknowledgement cannot arrive while the loop is
