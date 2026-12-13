@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-13
+
+### Added
+- Added `Wattpilot.on_connection_change(callback)` and the `ConnectionCallback` type alias for edge-triggered session readiness notifications (`True` once authenticated and initial status is loaded; `False` immediately on disconnect after dynamic state is cleared), supporting sync and async callbacks with exception isolation and unsubscribe support ([#57](https://github.com/tinkerologie/wattpilot-api/issues/57)).
+- Added read-only `Wattpilot.session_id` (monotonic `int` counter starting at `0`, incremented on each `authSuccess` and preserved across disconnects) and `Wattpilot.last_message_at` (timezone-aware UTC `datetime | None` updated on every valid decoded JSON WebSocket message and reset to `None` on disconnect) for session identity and liveness tracking ([#58](https://github.com/tinkerologie/wattpilot-api/issues/58)).
+
+### Changed
+- Centralized disconnect cleanup across unexpected WebSocket drops, normal stream closes, message-loop exits, and explicit `disconnect()` calls so `connected` and `properties_initialized` immediately flip to `False`, `all_properties` is cleared, `last_message_at` resets to `None`, and dynamic named property caches reset to `None`, while static device identity metadata (`serial`, `name`, `hostname`, `friendly_name`, `manufacturer`, `device_type`, `protocol`, `secured`, `version`, `firmware`) is preserved ([#57](https://github.com/tinkerologie/wattpilot-api/issues/57), [#58](https://github.com/tinkerologie/wattpilot-api/issues/58)).
+
 ## [1.6.1] - 2026-11-27
 
 ### Added

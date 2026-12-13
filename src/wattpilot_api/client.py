@@ -10,7 +10,10 @@ import json
 import logging
 from collections.abc import Callable
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Coroutine
 
 import websockets
 import websockets.asyncio.client
@@ -38,6 +41,7 @@ CLOUD_API_BASE_URL = "https://app.wattpilot.io/app"
 
 type PropertyCallback = Callable[[str, Any], Any]
 type MessageCallback = Callable[[dict[str, Any]], Any]
+type ConnectionCallback = Callable[[bool], Any]
 
 
 class Wattpilot:
@@ -90,6 +94,9 @@ class Wattpilot:
         self._connected = False
         self._all_props: dict[str, Any] = {}
         self._all_props_initialized = False
+        self._session_ready = False
+        self._session_id = 0
+        self._disconnecting = False
 
         self._connected_event = asyncio.Event()
         self._initialized_event = asyncio.Event()
@@ -98,36 +105,41 @@ class Wattpilot:
         self._transport_error: Exception | None = None
         self._handshake_pending = False
 
-        # Named property caches
-        self._voltage1: float | None = None
-        self._voltage2: float | None = None
-        self._voltage3: float | None = None
-        self._voltage_n: float | None = None
-        self._amps1: float | None = None
-        self._amps2: float | None = None
-        self._amps3: float | None = None
-        self._power1: float | None = None
-        self._power2: float | None = None
-        self._power3: float | None = None
-        self._power_n: float | None = None
-        self._power: float | None = None
-        self._amp: int | None = None
+        # Static identity caches preserved across reconnects
         self._version: str | None = None
         self._firmware: str | None = None
-        self._wifi_ssid: str | None = None
-        self._mode: int | None = None
-        self._car_connected: int | None = None
-        self._allow_charging: bool | None = None
-        self._access_state: int | None = None
-        self._cable_type: int | None = None
-        self._cable_lock: int | None = None
-        self._frequency: float | None = None
-        self._phases: Any = None
-        self._energy_counter_since_start: float | None = None
-        self._energy_counter_total: float | None = None
-        self._error_state: int | None = None
-        self._cae: bool | None = None
-        self._cak: str | None = None
+
+        # Dynamic session & property caches (initialized by _reset_dynamic_state)
+        self._last_message_at: datetime.datetime | None
+        self._partial_full_status_in_progress: bool
+        self._voltage1: float | None
+        self._voltage2: float | None
+        self._voltage3: float | None
+        self._voltage_n: float | None
+        self._amps1: float | None
+        self._amps2: float | None
+        self._amps3: float | None
+        self._power1: float | None
+        self._power2: float | None
+        self._power3: float | None
+        self._power_n: float | None
+        self._power: float | None
+        self._amp: int | None
+        self._wifi_ssid: str | None
+        self._mode: int | None
+        self._car_connected: int | None
+        self._allow_charging: bool | None
+        self._access_state: int | None
+        self._cable_type: int | None
+        self._cable_lock: int | None
+        self._frequency: float | None
+        self._phases: Any
+        self._energy_counter_since_start: float | None
+        self._energy_counter_total: float | None
+        self._error_state: int | None
+        self._cae: bool | None
+        self._cak: str | None
+        self._reset_dynamic_state()
 
         # Lazy-loaded API definition for type coercion
         self._api_def_cache: ApiDefinition | None = None
@@ -139,7 +151,9 @@ class Wattpilot:
         self._property_callbacks: list[PropertyCallback] = []
         # Strong references keep fire-and-forget callback tasks alive until done
         self._background_tasks: set[asyncio.Task[Any]] = set()
+        self._connection_notify_task: asyncio.Task[Any] | None = None
         self._message_callbacks: list[MessageCallback] = []
+        self._connection_callbacks: list[ConnectionCallback] = []
 
     # ---- Context manager ----
 
@@ -270,27 +284,141 @@ class Wattpilot:
         self._fail_pending_commands(
             ConnectionError("Disconnected before the command was acknowledged")
         )
-        if self._message_loop_task is not None:
-            self._message_loop_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._message_loop_task
+        self._disconnecting = True
+        try:
+            task = self._message_loop_task
             self._message_loop_task = None
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
 
-        if self._ws is not None:
-            await self._ws.close()
+            ws = self._ws
             self._ws = None
+            if ws is not None:
+                await ws.close()
 
+            self._connected_event.clear()
+            self._transport_drop_event.clear()
+        finally:
+            self._disconnecting = False
+
+        self._handle_disconnect()
+
+    def _reset_dynamic_state(self) -> None:
+        """Clear cached dynamic properties while preserving static device identity."""
+        self._last_message_at = None
+        self._partial_full_status_in_progress = False
+        self._all_props.clear()
+        self._voltage1 = None
+        self._voltage2 = None
+        self._voltage3 = None
+        self._voltage_n = None
+        self._amps1 = None
+        self._amps2 = None
+        self._amps3 = None
+        self._power1 = None
+        self._power2 = None
+        self._power3 = None
+        self._power_n = None
+        self._power = None
+        self._amp = None
+        self._wifi_ssid = None
+        self._mode = None
+        self._car_connected = None
+        self._allow_charging = None
+        self._access_state = None
+        self._cable_type = None
+        self._cable_lock = None
+        self._frequency = None
+        self._phases = None
+        self._energy_counter_since_start = None
+        self._energy_counter_total = None
+        self._error_state = None
+        self._cae = None
+        self._cak = None
+
+    def _handle_disconnect(self) -> None:
+        """Invalidate dynamic session state and emit ready -> disconnected edge."""
         self._connected = False
-        self._connected_event.clear()
-        self._initialized_event.clear()
-        self._transport_drop_event.clear()
         self._all_props_initialized = False
+        self._initialized_event.clear()
+        if not self._handshake_pending and self._auth_error is None:
+            self._connected_event.clear()
+        self._reset_dynamic_state()
+
+        if self._session_ready:
+            self._session_ready = False
+            self._notify_connection_change(False)
+
+    def _mark_session_ready(self) -> None:
+        """Mark property initialization complete and emit ready transition once."""
+        self._all_props_initialized = True
+        self._initialized_event.set()
+        if self._connected and not self._session_ready:
+            self._session_ready = True
+            self._notify_connection_change(True)
+
+    def _schedule_callback_task(
+        self,
+        coro: Coroutine[Any, Any, Any],
+        error_label: str,
+    ) -> asyncio.Task[Any]:
+        """Schedule an async callback task with lifecycle tracking and error logging."""
+        task: asyncio.Task[Any] = asyncio.create_task(coro)
+        self._background_tasks.add(task)
+
+        def _on_done(done_task: asyncio.Task[Any]) -> None:
+            self._background_tasks.discard(done_task)
+            if not done_task.cancelled() and (exc := done_task.exception()) is not None:
+                _LOGGER.error("%s failed: %s", error_label, exc, exc_info=exc)
+
+        task.add_done_callback(_on_done)
+        return task
+
+    def _clear_connection_notify_task(self, done_task: asyncio.Task[Any]) -> None:
+        """Release the tail reference once no newer connection notification is queued."""
+        if self._connection_notify_task is done_task:
+            self._connection_notify_task = None
+
+    def _notify_connection_change(self, connected: bool) -> None:
+        """Emit a connection-state transition to all registered callbacks."""
+        for cb in list(self._connection_callbacks):
+            if inspect.iscoroutinefunction(cb):
+                previous = self._connection_notify_task
+
+                async def _run_async_cb(
+                    callback: ConnectionCallback = cb,
+                    prev: asyncio.Task[Any] | None = previous,
+                ) -> None:
+                    if prev is not None:
+                        await asyncio.wait({prev})
+                    await callback(connected)
+
+                task = self._schedule_callback_task(_run_async_cb(), "Connection callback")
+                self._connection_notify_task = task
+                task.add_done_callback(self._clear_connection_notify_task)
+            else:
+                try:
+                    cb(connected)
+                except Exception as exc:
+                    _LOGGER.error("Connection callback failed: %s", exc, exc_info=exc)
 
     # ---- Read-only properties ----
 
     @property
     def connected(self) -> bool:
         return self._connected
+
+    @property
+    def session_id(self) -> int:
+        """Monotonic session counter incremented on each successful authentication."""
+        return self._session_id
+
+    @property
+    def last_message_at(self) -> datetime.datetime | None:
+        """UTC timestamp of the last valid decoded JSON WebSocket message, or None."""
+        return self._last_message_at
 
     @property
     def serial(self) -> str:
@@ -941,6 +1069,21 @@ class Wattpilot:
 
         return unsubscribe
 
+    def on_connection_change(self, callback: ConnectionCallback) -> Callable[[], None]:
+        """Register a connection-state callback. Returns an unsubscribe function."""
+        self._connection_callbacks.append(callback)
+        removed = False
+
+        def unsubscribe() -> None:
+            nonlocal removed
+            if removed:
+                return
+            removed = True
+            with contextlib.suppress(ValueError):
+                self._connection_callbacks.remove(callback)
+
+        return unsubscribe
+
     # ---- Internal: message loop ----
 
     async def _message_loop(self) -> None:
@@ -990,9 +1133,7 @@ class Wattpilot:
                         ConnectionError("Connection closed before the command was acknowledged")
                     )
 
-                self._connected = False
-                if not self._handshake_pending and self._auth_error is None:
-                    self._connected_event.clear()
+                self._handle_disconnect()
 
                 if not self._auto_reconnect:
                     break
@@ -1010,6 +1151,7 @@ class Wattpilot:
                 await asyncio.sleep(reconnect_delay)
                 try:
                     self._all_props_initialized = False
+                    self._partial_full_status_in_progress = False
                     self._connected_event.clear()
                     self._initialized_event.clear()
                     self._transport_drop_event.clear()
@@ -1019,16 +1161,19 @@ class Wattpilot:
                     reconnect_delay = min(reconnect_delay * 2, self._reconnect_delay_max)
                     _LOGGER.warning("Reconnect failed: %s, retrying in %.0fs", exc, reconnect_delay)
         finally:
-            self._connected = False
-            if not self._handshake_pending and self._auth_error is None:
-                self._connected_event.clear()
             self._fail_pending_commands(
                 ConnectionError("Connection closed before the command was acknowledged")
             )
+            if not self._disconnecting:
+                self._handle_disconnect()
 
     async def _handle_message(self, raw: str) -> None:
         _LOGGER.debug("Message received: %s", raw)
         msg = json.loads(raw)
+        if not isinstance(msg, dict):
+            err_msg = f"Expected JSON object message, got {type(msg).__name__}"
+            raise TypeError(err_msg)
+        self._last_message_at = datetime.datetime.now(datetime.UTC)
 
         # Fire raw message callbacks
         for cb in self._message_callbacks:
@@ -1119,9 +1264,12 @@ class Wattpilot:
         await self._send(response)
 
     def _on_auth_success(self, msg: SimpleNamespace) -> None:
+        self._session_id += 1
         self._connected = True
         self._connected_event.set()
         _LOGGER.info("Authentication successful")
+        if self._all_props_initialized:
+            self._mark_session_ready()
 
     def _on_auth_error(self, msg: SimpleNamespace) -> None:
         error_msg = getattr(msg, "message", "Unknown auth error")
@@ -1133,21 +1281,18 @@ class Wattpilot:
         props = msg.status.__dict__
         for key, value in props.items():
             self._update_property(key, value)
-        if hasattr(msg, "partial") and not self._all_props_initialized:
-            if not msg.partial:
-                self._all_props_initialized = True
-                self._initialized_event.set()
+        if getattr(msg, "partial", False):
+            self._partial_full_status_in_progress = True
         else:
-            self._all_props_initialized = True
-            self._initialized_event.set()
+            self._partial_full_status_in_progress = False
+            self._mark_session_ready()
 
     def _on_delta_status(self, msg: SimpleNamespace) -> None:
-        if not self._all_props_initialized:
-            self._all_props_initialized = True
-            self._initialized_event.set()
         props = msg.status.__dict__
         for key, value in props.items():
             self._update_property(key, value)
+        if not self._all_props_initialized and not self._partial_full_status_in_progress:
+            self._mark_session_ready()
 
     @staticmethod
     def _normalize_request_id(request_id: Any) -> str:
@@ -1246,16 +1391,9 @@ class Wattpilot:
         # Fire property callbacks
         for cb in self._property_callbacks:
             if inspect.iscoroutinefunction(cb):
-                task = asyncio.create_task(cb(name, value))
-                self._background_tasks.add(task)
-                task.add_done_callback(self._on_callback_task_done)
+                self._schedule_callback_task(cb(name, value), "Property callback")
             else:
                 cb(name, value)
-
-    def _on_callback_task_done(self, task: asyncio.Task[Any]) -> None:
-        self._background_tasks.discard(task)
-        if not task.cancelled() and (exc := task.exception()) is not None:
-            _LOGGER.error("Property callback failed: %s", exc, exc_info=exc)
 
     async def _ensure_hashed_password(self) -> None:
         """Ensure password hash is computed and cached for current credentials."""
