@@ -189,7 +189,16 @@ unsub()  # unsubscribe
 
 unsub = wp.on_message(lambda msg: print(msg["type"]))
 unsub()
+
+# Edge-triggered session readiness (True once initialized, False on disconnect)
+unsub = wp.on_connection_change(lambda ready: print(f"ready={ready}"))
+unsub()
 ```
+
+When a connection drops or `disconnect()` is called, dynamic properties (`all_properties`,
+`allow_charging`, `power`, `car_connected`, etc.) are immediately cleared/reset to `None`
+while static device identity metadata (`serial`, `name`, `hostname`, `manufacturer`,
+`device_type`, `version`, `firmware`) is preserved.
 
 Async `on_message` callbacks run inline in the receive loop. Do not `await` a command
 (such as `set_property`) inside one: its acknowledgement cannot arrive while the loop is

@@ -38,6 +38,7 @@ CLOUD_API_BASE_URL = "https://app.wattpilot.io/app"
 
 type PropertyCallback = Callable[[str, Any], Any]
 type MessageCallback = Callable[[dict[str, Any]], Any]
+type ConnectionCallback = Callable[[bool], Any]
 
 
 class Wattpilot:
@@ -90,6 +91,7 @@ class Wattpilot:
         self._connected = False
         self._all_props: dict[str, Any] = {}
         self._all_props_initialized = False
+        self._session_ready = False
 
         self._connected_event = asyncio.Event()
         self._initialized_event = asyncio.Event()
@@ -140,6 +142,7 @@ class Wattpilot:
         # Strong references keep fire-and-forget callback tasks alive until done
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._message_callbacks: list[MessageCallback] = []
+        self._connection_callbacks: list[ConnectionCallback] = []
 
     # ---- Context manager ----
 
@@ -280,11 +283,79 @@ class Wattpilot:
             await self._ws.close()
             self._ws = None
 
-        self._connected = False
+        self._handle_disconnect()
         self._connected_event.clear()
-        self._initialized_event.clear()
         self._transport_drop_event.clear()
+
+    def _reset_dynamic_state(self) -> None:
+        """Clear cached dynamic properties while preserving static device identity."""
+        self._all_props.clear()
+        self._voltage1 = None
+        self._voltage2 = None
+        self._voltage3 = None
+        self._voltage_n = None
+        self._amps1 = None
+        self._amps2 = None
+        self._amps3 = None
+        self._power1 = None
+        self._power2 = None
+        self._power3 = None
+        self._power_n = None
+        self._power = None
+        self._amp = None
+        self._wifi_ssid = None
+        self._mode = None
+        self._car_connected = None
+        self._allow_charging = None
+        self._access_state = None
+        self._cable_type = None
+        self._cable_lock = None
+        self._frequency = None
+        self._phases = None
+        self._energy_counter_since_start = None
+        self._energy_counter_total = None
+        self._error_state = None
+        self._cae = None
+        self._cak = None
+
+    def _handle_disconnect(self) -> None:
+        """Invalidate dynamic session state and emit ready -> disconnected edge."""
+        self._connected = False
         self._all_props_initialized = False
+        self._initialized_event.clear()
+        if not self._handshake_pending and self._auth_error is None:
+            self._connected_event.clear()
+        self._reset_dynamic_state()
+
+        if self._session_ready:
+            self._session_ready = False
+            self._notify_connection_change(False)
+
+    def _mark_session_ready(self) -> None:
+        """Mark property initialization complete and emit ready transition once."""
+        self._all_props_initialized = True
+        self._initialized_event.set()
+        if self._connected and not self._session_ready:
+            self._session_ready = True
+            self._notify_connection_change(True)
+
+    def _notify_connection_change(self, connected: bool) -> None:
+        """Emit a connection-state transition to all registered callbacks."""
+        for cb in list(self._connection_callbacks):
+            if inspect.iscoroutinefunction(cb):
+                task = asyncio.create_task(cb(connected))
+                self._background_tasks.add(task)
+                task.add_done_callback(self._on_connection_callback_task_done)
+            else:
+                try:
+                    cb(connected)
+                except Exception as exc:
+                    _LOGGER.error("Connection callback failed: %s", exc, exc_info=exc)
+
+    def _on_connection_callback_task_done(self, task: asyncio.Task[Any]) -> None:
+        self._background_tasks.discard(task)
+        if not task.cancelled() and (exc := task.exception()) is not None:
+            _LOGGER.error("Connection callback failed: %s", exc, exc_info=exc)
 
     # ---- Read-only properties ----
 
@@ -941,6 +1012,16 @@ class Wattpilot:
 
         return unsubscribe
 
+    def on_connection_change(self, callback: ConnectionCallback) -> Callable[[], None]:
+        """Register a connection-state callback. Returns an unsubscribe function."""
+        self._connection_callbacks.append(callback)
+
+        def unsubscribe() -> None:
+            with contextlib.suppress(ValueError):
+                self._connection_callbacks.remove(callback)
+
+        return unsubscribe
+
     # ---- Internal: message loop ----
 
     async def _message_loop(self) -> None:
@@ -990,9 +1071,7 @@ class Wattpilot:
                         ConnectionError("Connection closed before the command was acknowledged")
                     )
 
-                self._connected = False
-                if not self._handshake_pending and self._auth_error is None:
-                    self._connected_event.clear()
+                self._handle_disconnect()
 
                 if not self._auto_reconnect:
                     break
@@ -1019,12 +1098,10 @@ class Wattpilot:
                     reconnect_delay = min(reconnect_delay * 2, self._reconnect_delay_max)
                     _LOGGER.warning("Reconnect failed: %s, retrying in %.0fs", exc, reconnect_delay)
         finally:
-            self._connected = False
-            if not self._handshake_pending and self._auth_error is None:
-                self._connected_event.clear()
             self._fail_pending_commands(
                 ConnectionError("Connection closed before the command was acknowledged")
             )
+            self._handle_disconnect()
 
     async def _handle_message(self, raw: str) -> None:
         _LOGGER.debug("Message received: %s", raw)
@@ -1133,21 +1210,15 @@ class Wattpilot:
         props = msg.status.__dict__
         for key, value in props.items():
             self._update_property(key, value)
-        if hasattr(msg, "partial") and not self._all_props_initialized:
-            if not msg.partial:
-                self._all_props_initialized = True
-                self._initialized_event.set()
-        else:
-            self._all_props_initialized = True
-            self._initialized_event.set()
+        if not getattr(msg, "partial", False):
+            self._mark_session_ready()
 
     def _on_delta_status(self, msg: SimpleNamespace) -> None:
-        if not self._all_props_initialized:
-            self._all_props_initialized = True
-            self._initialized_event.set()
         props = msg.status.__dict__
         for key, value in props.items():
             self._update_property(key, value)
+        if not self._all_props_initialized:
+            self._mark_session_ready()
 
     @staticmethod
     def _normalize_request_id(request_id: Any) -> str:

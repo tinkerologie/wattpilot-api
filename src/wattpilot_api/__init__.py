@@ -1,7 +1,7 @@
 """Async Python library for Fronius Wattpilot Wallbox devices."""
 
 from wattpilot_api._version import __version__
-from wattpilot_api.client import Wattpilot
+from wattpilot_api.client import ConnectionCallback, Wattpilot
 from wattpilot_api.definition import ApiDefinition, load_api_definition
 from wattpilot_api.discovery import HomeAssistantDiscovery
 from wattpilot_api.exceptions import (
@@ -36,6 +36,7 @@ __all__ = [
     "CloudInfo",
     "CommandError",
     "CommandTimeoutError",
+    "ConnectionCallback",
     "ConnectionError",
     "DeviceInfo",
     "ErrorState",
