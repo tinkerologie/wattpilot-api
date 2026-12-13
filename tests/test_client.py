@@ -2596,3 +2596,533 @@ class TestCallbackTasks:
                 await asyncio.sleep(0)
         log_error.assert_called_once()
         assert wattpilot_client._background_tasks == set()
+
+
+class TestDisconnectInvalidationAndConnectionCallback:
+    """Tests for disconnect state invalidation and on_connection_change (#57)."""
+
+    async def test_explicit_disconnect_invalidates_dynamic_state_and_preserves_identity(
+        self, mock_server: MockWattpilotServer
+    ) -> None:
+        wp = Wattpilot(
+            SAMPLE_HOST,
+            SAMPLE_PASSWORD,
+            serial=SAMPLE_SERIAL,
+            connect_timeout=5.0,
+            init_timeout=5.0,
+            auto_reconnect=False,
+        )
+        wp._url = f"ws://127.0.0.1:{mock_server.port}/ws"
+        await wp.connect()
+
+        # Sanity check: connected with populated dynamic state and identity metadata
+        assert wp.connected is True
+        assert wp.properties_initialized is True
+        assert wp.all_properties != {}
+        assert wp.allow_charging is True
+        assert wp.power == pytest.approx(7.462, rel=1e-3)
+        assert wp.power1 == pytest.approx(2.415, rel=1e-3)
+        assert wp.power2 == pytest.approx(2.541, rel=1e-3)
+        assert wp.power3 == pytest.approx(2.506, rel=1e-3)
+        assert wp.power_n == 0.0
+        assert wp.voltage1 == 230
+        assert wp.voltage2 == 231
+        assert wp.voltage3 == 232
+        assert wp.voltage_n == 0
+        assert wp.amps1 == 10.5
+        assert wp.amps2 == 11.0
+        assert wp.amps3 == 10.8
+        assert wp.amp == 16
+        assert wp.current == 16
+        assert wp.mode == 3
+        assert wp.car_connected == 2
+        assert wp.access_state == 0
+        assert wp.cable_type == 20
+        assert wp.cable_lock == 0
+        assert wp.frequency == 50.0
+        assert wp.phases == 7
+        assert wp.energy_counter_since_start == 1234.5
+        assert wp.energy_counter_total == 56789.0
+        assert wp.error_state == 1
+        assert wp.wifi_ssid == "MyWiFi"
+        assert wp.cae is True
+        assert wp.cak == "testapikey"
+
+        await wp.disconnect()
+
+        # Dynamic state is invalidated immediately
+        assert wp.connected is False
+        assert wp.properties_initialized is False
+        assert wp.all_properties == {}
+        assert wp.allow_charging is None
+        assert wp.power is None
+        assert wp.power1 is None
+        assert wp.power2 is None
+        assert wp.power3 is None
+        assert wp.power_n is None
+        assert wp.voltage1 is None
+        assert wp.voltage2 is None
+        assert wp.voltage3 is None
+        assert wp.voltage_n is None
+        assert wp.amps1 is None
+        assert wp.amps2 is None
+        assert wp.amps3 is None
+        assert wp.amp is None
+        assert wp.current is None
+        assert wp.dynamic_current is None
+        assert wp.mode is None
+        assert wp.car_connected is None
+        assert wp.access_state is None
+        assert wp.cable_type is None
+        assert wp.cable_lock is None
+        assert wp.frequency is None
+        assert wp.phases is None
+        assert wp.phases_in_use == 0
+        assert wp.energy_counter_since_start is None
+        assert wp.energy_counter_total is None
+        assert wp.error_state is None
+        assert wp.wifi_ssid is None
+        assert wp.cae is None
+        assert wp.cak is None
+        assert wp.cloud_enabled is None
+        assert wp.cloud_api_key is None
+        assert wp.cloud_api_url is None
+
+        # Static device identity metadata is preserved
+        assert wp.serial == SAMPLE_SERIAL
+        assert wp.name == f"Wattpilot_{SAMPLE_SERIAL}"
+        assert wp.hostname == f"Wattpilot_{SAMPLE_SERIAL}"
+        assert wp.manufacturer == "fronius"
+        assert wp.device_type == "wattpilot"
+        assert wp.protocol == 2
+        assert wp.secured == 1
+        assert wp.version == "36.3"
+        assert wp.firmware == "40.1"
+        assert wp.installed_firmware_version == "40.1"
+
+    async def test_unexpected_server_drop_invalidates_state_immediately_during_backoff(
+        self, mock_server: MockWattpilotServer
+    ) -> None:
+        wp = Wattpilot(
+            SAMPLE_HOST,
+            SAMPLE_PASSWORD,
+            serial=SAMPLE_SERIAL,
+            connect_timeout=5.0,
+            init_timeout=5.0,
+            auto_reconnect=True,
+            reconnect_delay_min=10.0,
+        )
+        wp._url = f"ws://127.0.0.1:{mock_server.port}/ws"
+        await wp.connect()
+        try:
+            assert wp.connected is True
+            assert wp.properties_initialized is True
+            assert wp.allow_charging is True
+            assert wp.power is not None
+
+            # Abrupt transport drop from server side (no close frame)
+            for ws in list(mock_server._connections):
+                ws.transport.abort()
+
+            for _ in range(100):
+                if not wp.connected:
+                    break
+                await asyncio.sleep(0.01)
+
+            # Immediately invalidated even while sleeping in reconnect backoff window
+            assert wp.connected is False
+            assert wp.properties_initialized is False
+            assert wp.all_properties == {}
+            assert wp.allow_charging is None
+            assert wp.power is None
+            assert wp.car_connected is None
+            assert wp.mode is None
+            assert wp.amp is None
+
+            # Static device identity preserved during outage
+            assert wp.serial == SAMPLE_SERIAL
+            assert wp.name == f"Wattpilot_{SAMPLE_SERIAL}"
+            assert wp.hostname == f"Wattpilot_{SAMPLE_SERIAL}"
+            assert wp.manufacturer == "fronius"
+            assert wp.device_type == "wattpilot"
+            assert wp.firmware == "40.1"
+            assert wp.version == "36.3"
+        finally:
+            await wp.disconnect()
+
+    async def test_normal_server_close_invalidates_state(
+        self, mock_server: MockWattpilotServer
+    ) -> None:
+        wp = Wattpilot(
+            SAMPLE_HOST,
+            SAMPLE_PASSWORD,
+            serial=SAMPLE_SERIAL,
+            connect_timeout=5.0,
+            init_timeout=5.0,
+            auto_reconnect=False,
+        )
+        wp._url = f"ws://127.0.0.1:{mock_server.port}/ws"
+        await wp.connect()
+        try:
+            assert wp.allow_charging is True
+            assert wp.all_properties != {}
+
+            for ws in list(mock_server._connections):
+                await ws.close()
+
+            for _ in range(100):
+                if not wp.connected:
+                    break
+                await asyncio.sleep(0.01)
+
+            assert wp.connected is False
+            assert wp.properties_initialized is False
+            assert wp.all_properties == {}
+            assert wp.allow_charging is None
+            assert wp.power is None
+            assert wp.car_connected is None
+            assert wp.mode is None
+            assert wp.amp is None
+            assert wp.serial == SAMPLE_SERIAL
+            assert wp.firmware == "40.1"
+            assert wp.version == "36.3"
+        finally:
+            await wp.disconnect()
+
+    async def test_on_connection_change_sync_lifecycle_and_unsubscribe(
+        self, mock_server: MockWattpilotServer
+    ) -> None:
+        import wattpilot_api
+
+        assert "ConnectionCallback" in wattpilot_api.__all__
+        assert hasattr(client_mod, "ConnectionCallback")
+
+        wp = Wattpilot(
+            SAMPLE_HOST,
+            SAMPLE_PASSWORD,
+            serial=SAMPLE_SERIAL,
+            connect_timeout=5.0,
+            init_timeout=5.0,
+            auto_reconnect=False,
+        )
+        wp._url = f"ws://127.0.0.1:{mock_server.port}/ws"
+
+        snapshots: list[tuple[bool, bool, bool, bool, bool | None]] = []
+
+        def on_conn(connected: bool) -> None:
+            snapshots.append(
+                (
+                    connected,
+                    wp.connected,
+                    wp.properties_initialized,
+                    bool(wp.all_properties),
+                    wp.allow_charging,
+                )
+            )
+
+        unsub = wp.on_connection_change(on_conn)
+        await wp.connect()
+
+        # Fired True once fullStatus completed with valid state
+        assert snapshots == [(True, True, True, True, True)]
+
+        # Subsequent deltaStatus frames do not re-emit True
+        await mock_server.send_to_all(SAMPLE_DELTA_STATUS)
+        await asyncio.sleep(0.1)
+        assert wp.amp == 10
+        assert len(snapshots) == 1
+
+        # Explicit disconnect fires False once after state is already invalidated
+        await wp.disconnect()
+        assert snapshots == [
+            (True, True, True, True, True),
+            (False, False, False, False, None),
+        ]
+
+        # Repeated disconnect() suppresses duplicate False
+        await wp.disconnect()
+        assert len(snapshots) == 2
+
+        # Unsubscribe detaches listener (and is safe to call more than once)
+        unsub()
+        unsub()
+        await wp.connect()
+        await wp.disconnect()
+        assert len(snapshots) == 2
+
+    async def test_on_connection_change_waits_for_final_partial_full_status(
+        self, mock_server: MockWattpilotServer
+    ) -> None:
+        mock_server.send_partial = True
+        wp = Wattpilot(
+            SAMPLE_HOST,
+            SAMPLE_PASSWORD,
+            serial=SAMPLE_SERIAL,
+            connect_timeout=5.0,
+            init_timeout=5.0,
+            auto_reconnect=False,
+        )
+        wp._url = f"ws://127.0.0.1:{mock_server.port}/ws"
+
+        observed: list[tuple[bool, int | None]] = []
+        wp.on_connection_change(lambda state: observed.append((state, wp.car_connected)))
+
+        await wp.connect()
+        # Partial frame only had alw/amp; car_connected is only in the final frame
+        assert observed == [(True, 2)]
+
+        await wp.disconnect()
+        assert observed == [(True, 2), (False, None)]
+
+    async def test_on_connection_change_fires_on_delta_only_init(self) -> None:
+        async def _delta_only_handler(ws: Any) -> None:
+            await ws.send(json.dumps(SAMPLE_HELLO))
+            await ws.send(json.dumps(SAMPLE_AUTH_REQUIRED))
+            async for raw in ws:
+                msg = json.loads(raw)
+                if msg["type"] == "auth":
+                    await ws.send(json.dumps(SAMPLE_AUTH_SUCCESS))
+                    await ws.send(json.dumps({"type": "deltaStatus", "status": {"amp": 7}}))
+
+        server = await websockets.asyncio.server.serve(_delta_only_handler, "127.0.0.1", 0)
+        port = next(s.getsockname()[1] for s in server.sockets)
+        try:
+            wp = Wattpilot(
+                SAMPLE_HOST,
+                SAMPLE_PASSWORD,
+                serial=SAMPLE_SERIAL,
+                connect_timeout=5.0,
+                init_timeout=5.0,
+                auto_reconnect=False,
+            )
+            wp._url = f"ws://127.0.0.1:{port}/ws"
+
+            observed: list[tuple[bool, bool, bool, int | None]] = []
+            wp.on_connection_change(
+                lambda state: observed.append(
+                    (state, wp.connected, wp.properties_initialized, wp.all_properties.get("amp"))
+                )
+            )
+
+            await wp.connect()
+            assert observed == [(True, True, True, 7)]
+
+            await wp.disconnect()
+            assert observed == [
+                (True, True, True, 7),
+                (False, False, False, None),
+            ]
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    async def test_on_connection_change_no_false_when_drop_before_ready(self) -> None:
+        async def _partial_then_drop_handler(ws: Any) -> None:
+            await ws.send(json.dumps(SAMPLE_HELLO))
+            await ws.send(json.dumps(SAMPLE_AUTH_REQUIRED))
+            async for raw in ws:
+                msg = json.loads(raw)
+                if msg["type"] == "auth":
+                    await ws.send(json.dumps(SAMPLE_AUTH_SUCCESS))
+                    await ws.send(
+                        json.dumps(
+                            {
+                                "type": "fullStatus",
+                                "partial": True,
+                                "status": {"alw": True, "amp": 16},
+                            }
+                        )
+                    )
+                    ws.transport.abort()
+                    break
+
+        server = await websockets.asyncio.server.serve(_partial_then_drop_handler, "127.0.0.1", 0)
+        port = next(s.getsockname()[1] for s in server.sockets)
+        try:
+            wp = Wattpilot(
+                SAMPLE_HOST,
+                SAMPLE_PASSWORD,
+                serial=SAMPLE_SERIAL,
+                connect_timeout=5.0,
+                init_timeout=5.0,
+                auto_reconnect=False,
+            )
+            wp._url = f"ws://127.0.0.1:{port}/ws"
+
+            events: list[bool] = []
+            wp.on_connection_change(events.append)
+
+            with pytest.raises(ConnectionError, match="Connection lost before property"):
+                await wp.connect()
+
+            # Never became ready -> no False notification emitted, partial state cleared
+            assert events == []
+            assert wp.connected is False
+            assert wp.properties_initialized is False
+            assert wp.all_properties == {}
+            assert wp.allow_charging is None
+            assert wp.amp is None
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    async def test_on_connection_change_auto_reconnect_and_failed_attempts(self) -> None:
+        server = MockWattpilotServer()
+        port = await server.start()
+        wp = Wattpilot(
+            SAMPLE_HOST,
+            SAMPLE_PASSWORD,
+            serial=SAMPLE_SERIAL,
+            connect_timeout=5.0,
+            init_timeout=5.0,
+            auto_reconnect=True,
+            reconnect_delay_min=0.05,
+            reconnect_delay_max=0.1,
+        )
+        wp._url = f"ws://127.0.0.1:{port}/ws"
+
+        events: list[bool] = []
+        wp.on_connection_change(events.append)
+
+        restarted_server: MockWattpilotServer | None = None
+        try:
+            await wp.connect()
+            assert events == [True]
+
+            # Stop the server so the active connection drops AND subsequent reconnect attempts fail
+            await server.stop()
+
+            for _ in range(100):
+                if len(events) >= 2:
+                    break
+                await asyncio.sleep(0.01)
+
+            # Wait through several failed reconnect cycles to verify no duplicate False events
+            await asyncio.sleep(0.25)
+            assert events == [True, False]
+            assert wp.connected is False
+            assert wp.properties_initialized is False
+            assert wp.all_properties == {}
+
+            # Bring a new server up on the same port and verify reconnect fires True
+            restarted_server = MockWattpilotServer(port=port)
+            await restarted_server.start()
+
+            for _ in range(100):
+                if len(events) >= 3:
+                    break
+                await asyncio.sleep(0.02)
+
+            assert events == [True, False, True]
+            assert wp.connected is True
+            assert wp.properties_initialized is True
+            assert wp.allow_charging is True
+        finally:
+            await wp.disconnect()
+            await server.stop()
+            if restarted_server is not None:
+                await restarted_server.stop()
+
+    async def test_on_connection_change_async_callback(
+        self, mock_server: MockWattpilotServer
+    ) -> None:
+        wp = Wattpilot(
+            SAMPLE_HOST,
+            SAMPLE_PASSWORD,
+            serial=SAMPLE_SERIAL,
+            connect_timeout=5.0,
+            init_timeout=5.0,
+            auto_reconnect=False,
+        )
+        wp._url = f"ws://127.0.0.1:{mock_server.port}/ws"
+
+        received: list[bool] = []
+        done_event = asyncio.Event()
+
+        async def on_conn(connected: bool) -> None:
+            received.append(connected)
+            if len(received) == 2:
+                done_event.set()
+
+        unsub = wp.on_connection_change(on_conn)
+        await wp.connect()
+        await asyncio.sleep(0.05)
+        assert received == [True]
+
+        await wp.disconnect()
+        await asyncio.wait_for(done_event.wait(), timeout=2.0)
+        assert received == [True, False]
+
+        # After unsubscribe, no more callbacks fire
+        unsub()
+        await wp.connect()
+        await asyncio.sleep(0.05)
+        await wp.disconnect()
+        await asyncio.sleep(0.05)
+        assert received == [True, False]
+
+    async def test_on_connection_change_exceptions_isolated_and_self_unsub(
+        self, mock_server: MockWattpilotServer, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        wp = Wattpilot(
+            SAMPLE_HOST,
+            SAMPLE_PASSWORD,
+            serial=SAMPLE_SERIAL,
+            connect_timeout=5.0,
+            init_timeout=5.0,
+            auto_reconnect=False,
+        )
+        wp._url = f"ws://127.0.0.1:{mock_server.port}/ws"
+
+        sync_seen: list[bool] = []
+        async_seen: list[bool] = []
+        one_shot_seen: list[bool] = []
+        async_done = asyncio.Event()
+
+        def failing_sync(connected: bool) -> None:
+            raise RuntimeError(f"sync boom {connected}")
+
+        async def failing_async(connected: bool) -> None:
+            raise RuntimeError(f"async boom {connected}")
+
+        unsub_one_shot: Any = None
+
+        def one_shot(connected: bool) -> None:
+            one_shot_seen.append(connected)
+            unsub_one_shot()
+
+        def healthy_sync(connected: bool) -> None:
+            sync_seen.append(connected)
+
+        async def healthy_async(connected: bool) -> None:
+            async_seen.append(connected)
+            if len(async_seen) == 2:
+                async_done.set()
+
+        wp.on_connection_change(failing_sync)
+        wp.on_connection_change(failing_async)
+        unsub_one_shot = wp.on_connection_change(one_shot)
+        wp.on_connection_change(healthy_sync)
+        wp.on_connection_change(healthy_async)
+
+        with caplog.at_level("ERROR", logger="wattpilot_api.client"):
+            await wp.connect()
+            await asyncio.sleep(0.05)
+
+            # Message loop is still healthy and processes deltaStatus
+            await mock_server.send_to_all(SAMPLE_DELTA_STATUS)
+            await asyncio.sleep(0.05)
+            assert wp.amp == 10
+
+            await wp.disconnect()
+            await asyncio.wait_for(async_done.wait(), timeout=2.0)
+            for _ in range(5):
+                await asyncio.sleep(0)
+
+        assert sync_seen == [True, False]
+        assert async_seen == [True, False]
+        assert one_shot_seen == [True]
+        assert "sync boom True" in caplog.text
+        assert "sync boom False" in caplog.text
+        assert "async boom True" in caplog.text
+        assert "async boom False" in caplog.text
