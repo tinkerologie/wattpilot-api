@@ -3136,6 +3136,279 @@ class TestDisconnectInvalidationAndConnectionCallback:
         assert "async boom True" in caplog.text
         assert "async boom False" in caplog.text
 
+    async def test_delta_status_between_partial_and_final_full_status_does_not_mark_ready(
+        self,
+    ) -> None:
+        send_final = asyncio.Event()
+
+        async def _handler(ws: Any) -> None:
+            await ws.send(json.dumps(SAMPLE_HELLO))
+            await ws.send(json.dumps(SAMPLE_AUTH_REQUIRED))
+            async for raw in ws:
+                msg = json.loads(raw)
+                if msg["type"] == "auth":
+                    await ws.send(json.dumps(SAMPLE_AUTH_SUCCESS))
+                    await ws.send(
+                        json.dumps(
+                            {
+                                "type": "fullStatus",
+                                "partial": True,
+                                "status": {"alw": True, "amp": 16},
+                            }
+                        )
+                    )
+                    await ws.send(
+                        json.dumps(
+                            {
+                                "type": "deltaStatus",
+                                "status": {"amp": 12},
+                            }
+                        )
+                    )
+                    await send_final.wait()
+                    await ws.send(
+                        json.dumps(
+                            {
+                                "type": "fullStatus",
+                                "partial": False,
+                                "status": {"car": 2},
+                            }
+                        )
+                    )
+
+        server = await websockets.asyncio.server.serve(_handler, "127.0.0.1", 0)
+        port = next(s.getsockname()[1] for s in server.sockets)
+        wp = Wattpilot(
+            SAMPLE_HOST,
+            SAMPLE_PASSWORD,
+            serial=SAMPLE_SERIAL,
+            connect_timeout=5.0,
+            init_timeout=5.0,
+            auto_reconnect=False,
+        )
+        wp._url = f"ws://127.0.0.1:{port}/ws"
+
+        events: list[bool] = []
+        wp.on_connection_change(events.append)
+
+        connect_task = asyncio.create_task(wp.connect())
+        try:
+            for _ in range(100):
+                if wp.amp == 12:
+                    break
+                await asyncio.sleep(0.01)
+
+            assert wp.amp == 12
+            assert wp.connected is True
+            assert wp.properties_initialized is False
+            assert events == []
+            assert not connect_task.done()
+
+            send_final.set()
+            await connect_task
+
+            assert wp.properties_initialized is True
+            assert wp.car_connected == 2
+            assert events == [True]
+        finally:
+            if not connect_task.done():
+                send_final.set()
+                with contextlib.suppress(BaseException):
+                    await connect_task
+            await wp.disconnect()
+            server.close()
+            await server.wait_closed()
+
+        assert events == [True, False]
+        assert wp._partial_full_status_in_progress is False
+
+    async def test_status_before_auth_success_still_promotes_session_ready(self) -> None:
+        async def _handler(ws: Any) -> None:
+            await ws.send(json.dumps(SAMPLE_HELLO))
+            await ws.send(json.dumps(SAMPLE_AUTH_REQUIRED))
+            async for raw in ws:
+                msg = json.loads(raw)
+                if msg["type"] == "auth":
+                    await ws.send(json.dumps(SAMPLE_FULL_STATUS))
+                    await ws.send(json.dumps(SAMPLE_AUTH_SUCCESS))
+
+        server = await websockets.asyncio.server.serve(_handler, "127.0.0.1", 0)
+        port = next(s.getsockname()[1] for s in server.sockets)
+        wp = Wattpilot(
+            SAMPLE_HOST,
+            SAMPLE_PASSWORD,
+            serial=SAMPLE_SERIAL,
+            connect_timeout=5.0,
+            init_timeout=5.0,
+            auto_reconnect=False,
+        )
+        wp._url = f"ws://127.0.0.1:{port}/ws"
+
+        observed: list[tuple[bool, bool, bool, int]] = []
+        wp.on_connection_change(
+            lambda state: observed.append(
+                (state, wp.connected, wp.properties_initialized, wp.session_id)
+            )
+        )
+
+        try:
+            await wp.connect()
+            assert wp.connected is True
+            assert wp.properties_initialized is True
+            assert wp.session_id == 1
+            assert observed == [(True, True, True, 1)]
+        finally:
+            await wp.disconnect()
+            server.close()
+            await server.wait_closed()
+
+        assert observed == [(True, True, True, 1), (False, False, False, 1)]
+
+    async def test_disconnect_completes_teardown_before_notifying_and_allows_reconnect(
+        self, mock_server: MockWattpilotServer
+    ) -> None:
+        wp = Wattpilot(
+            SAMPLE_HOST,
+            SAMPLE_PASSWORD,
+            serial=SAMPLE_SERIAL,
+            connect_timeout=5.0,
+            init_timeout=5.0,
+            auto_reconnect=False,
+        )
+        wp._url = f"ws://127.0.0.1:{mock_server.port}/ws"
+
+        sync_false_state: list[tuple[bool, bool, bool, bool]] = []
+        async_false_state: list[tuple[bool, bool, bool, bool]] = []
+        async_events: list[bool] = []
+        reconnected = asyncio.Event()
+        did_reconnect = False
+
+        def sync_cb(connected: bool) -> None:
+            if not connected:
+                sync_false_state.append(
+                    (
+                        wp._ws is None,
+                        wp._message_loop_task is None,
+                        wp._transport_drop_event.is_set(),
+                        wp.connected,
+                    )
+                )
+
+        async def async_cb(connected: bool) -> None:
+            nonlocal did_reconnect
+            async_events.append(connected)
+            if not connected:
+                async_false_state.append(
+                    (
+                        wp._ws is None,
+                        wp._message_loop_task is None,
+                        wp._transport_drop_event.is_set(),
+                        wp.connected,
+                    )
+                )
+                if not did_reconnect:
+                    did_reconnect = True
+                    await wp.connect()
+            elif did_reconnect:
+                reconnected.set()
+
+        wp.on_connection_change(sync_cb)
+        wp.on_connection_change(async_cb)
+
+        await wp.connect()
+        try:
+            await wp.disconnect()
+            await asyncio.wait_for(reconnected.wait(), timeout=2.0)
+
+            assert sync_false_state == [(True, True, False, False)]
+            assert async_false_state == [(True, True, False, False)]
+            assert async_events == [True, False, True]
+            assert wp.connected is True
+            assert wp.properties_initialized is True
+            assert wp.session_id == 2
+        finally:
+            await wp.disconnect()
+
+    async def test_on_connection_change_async_callbacks_serialized_across_rapid_transitions(
+        self, wattpilot_client: Wattpilot, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        trace: list[tuple[str, bool]] = []
+        finished = asyncio.Event()
+        fail_once = True
+
+        async def flaky_cb(connected: bool) -> None:
+            nonlocal fail_once
+            if fail_once and connected:
+                fail_once = False
+                raise RuntimeError("transient callback failure")
+
+        async def ordered_cb(connected: bool) -> None:
+            trace.append(("start", connected))
+            await asyncio.sleep(0.03 if connected else 0.005)
+            trace.append(("end", connected))
+            if len(trace) == 6:
+                finished.set()
+
+        wattpilot_client.on_connection_change(flaky_cb)
+        wattpilot_client.on_connection_change(ordered_cb)
+
+        with caplog.at_level("ERROR", logger="wattpilot_api.client"):
+            wattpilot_client._notify_connection_change(True)
+            wattpilot_client._notify_connection_change(False)
+            wattpilot_client._notify_connection_change(True)
+
+            await asyncio.wait_for(finished.wait(), timeout=2.0)
+            for _ in range(5):
+                await asyncio.sleep(0)
+
+        assert trace == [
+            ("start", True),
+            ("end", True),
+            ("start", False),
+            ("end", False),
+            ("start", True),
+            ("end", True),
+        ]
+        assert "transient callback failure" in caplog.text
+        assert wattpilot_client._connection_notify_task is None
+        assert wattpilot_client._background_tasks == set()
+
+    async def test_on_connection_change_double_unsubscribe_only_removes_own_registration(
+        self, mock_server: MockWattpilotServer
+    ) -> None:
+        wp = Wattpilot(
+            SAMPLE_HOST,
+            SAMPLE_PASSWORD,
+            serial=SAMPLE_SERIAL,
+            connect_timeout=5.0,
+            init_timeout=5.0,
+            auto_reconnect=False,
+        )
+        wp._url = f"ws://127.0.0.1:{mock_server.port}/ws"
+
+        events: list[bool] = []
+
+        def on_conn(connected: bool) -> None:
+            events.append(connected)
+
+        unsub1 = wp.on_connection_change(on_conn)
+        unsub2 = wp.on_connection_change(on_conn)
+
+        # Calling unsub1 twice must NOT remove unsub2's registration
+        unsub1()
+        unsub1()
+
+        await wp.connect()
+        await wp.disconnect()
+        assert events == [True, False]
+
+        # Now unsub2 removes the remaining registration (and is idempotent)
+        unsub2()
+        unsub2()
+        await wp.connect()
+        await wp.disconnect()
+        assert events == [True, False]
+
 
 class TestSessionLiveness:
     """Tests for monotonic session_id and UTC last_message_at (#58)."""
@@ -3412,5 +3685,65 @@ class TestSessionLiveness:
             assert t3.tzinfo == datetime.UTC
             assert t3 > t2
             assert observed[4] == (True, 3, t3)
+        finally:
+            await wp.disconnect()
+
+    async def test_last_message_at_ignores_non_object_json_loopback(
+        self, mock_server: MockWattpilotServer, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        wp = Wattpilot(
+            SAMPLE_HOST,
+            SAMPLE_PASSWORD,
+            serial=SAMPLE_SERIAL,
+            connect_timeout=5.0,
+            init_timeout=5.0,
+            auto_reconnect=False,
+        )
+        wp._url = f"ws://127.0.0.1:{mock_server.port}/ws"
+
+        await wp.connect()
+        try:
+            t_before = wp.last_message_at
+            assert t_before is not None
+            assert t_before.tzinfo == datetime.UTC
+
+            raw_messages: list[dict[str, Any]] = []
+            wp.on_message(raw_messages.append)
+
+            await asyncio.sleep(0.01)
+            with caplog.at_level("ERROR", logger="wattpilot_api.client"):
+                for payload in ("null", "123", "[]"):
+                    for ws in list(mock_server._connections):
+                        await ws.send(payload)
+                for _ in range(100):
+                    if (
+                        sum(
+                            1
+                            for rec in caplog.records
+                            if "Error handling message" in rec.getMessage()
+                        )
+                        >= 3
+                    ):
+                        break
+                    await asyncio.sleep(0.01)
+
+            error_records = [
+                rec for rec in caplog.records if "Error handling message" in rec.getMessage()
+            ]
+            assert len(error_records) == 3
+            assert wp.last_message_at == t_before
+            assert raw_messages == []
+
+            # A subsequent valid JSON object still advances last_message_at
+            await asyncio.sleep(0.01)
+            await mock_server.send_to_all({"type": "deltaStatus", "status": {"amp": 15}})
+            for _ in range(100):
+                if wp.amp == 15:
+                    break
+                await asyncio.sleep(0.01)
+            assert wp.amp == 15
+            assert wp.last_message_at is not None
+            assert wp.last_message_at > t_before
+            assert len(raw_messages) == 1
         finally:
             await wp.disconnect()
