@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - `set_next_trip` now adds the one-hour DST offset when `tds` is `1` or `2` and DST is in effect in the system timezone. The previous check used `datetime.now().astimezone().dst()`, which is always `None` for the fixed-offset timezone that `astimezone()` returns, so the offset was never applied ([#61](https://github.com/tinkerologie/wattpilot-api/issues/61)).
 
+### Added
+- Added `rw: R/W`, `type`, `category`, `alias`, `title` and `description` for the Next Trip properties `ftt` (departure time, seconds since midnight), `fte` (energy target, Wh) and `fre` to `wattpilot.yaml`, so `MqttBridge` accepts `.../set` commands for them. The `fre` description is marked as unconfirmed until verified on a device ([#62](https://github.com/tinkerologie/wattpilot-api/issues/62)).
+
 ## [1.7.0] - 2026-12-13
 
 ### Added

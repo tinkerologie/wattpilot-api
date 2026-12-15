@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from wattpilot_api.definition import ApiDefinition
+from wattpilot_api.definition import ApiDefinition, load_api_definition
 from wattpilot_api.models import MqttConfig
 from wattpilot_api.mqtt import (
     MqttBridge,
@@ -496,6 +496,24 @@ class TestMqttBridgeOnMqttMessage:
 
         await bridge._on_mqtt_message(msg)
         wp.set_property.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("prop", "payload", "expected"),
+        [("ftt", b"28800", 28800), ("fte", b"21600", 21600), ("fre", b"true", True)],
+    )
+    async def test_set_value_next_trip_properties(
+        self, prop: str, payload: bytes, expected: Any
+    ) -> None:
+        """MqttBridge accepts /set for the writable next-trip properties (#62)."""
+        wp = _make_mock_wp()
+        bridge = MqttBridge(wp, _make_config(), load_api_definition())
+
+        msg = MagicMock()
+        msg.topic = f"wattpilot/properties/{prop}/set"
+        msg.payload = payload
+
+        await bridge._on_mqtt_message(msg)
+        wp.set_property.assert_called_once_with(prop, expected)
 
     async def test_set_value_unknown_prop(self) -> None:
         wp = _make_mock_wp()

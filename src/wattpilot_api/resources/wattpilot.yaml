@@ -1333,8 +1333,14 @@ properties:
     jsonType: boolean
     example: true
   - key: fre
+    alias: nextTripFre
+    title: Next Trip Option (fre)
     jsonType: boolean
     example: false
+    rw: R/W
+    type: bool
+    category: Config
+    description: Next Trip option applied once the configured next-trip target is reached (exact meaning not yet confirmed on a device; ha-wattpilot describes it as switching from Next Trip to Eco mode)
   - key: frm
     alias: roundingMode
     title: Rounding Mode
@@ -1384,8 +1390,14 @@ properties:
         max: 11000
         step: 100
   - key: fte
+    alias: nextTripEnergy
+    title: Next Trip Energy
     jsonType: integer
     example: 50000
+    rw: R/W
+    type: uint32
+    category: Config
+    description: Next Trip energy target in Wh
   - key: ftlf
     jsonType: boolean
     example: false
@@ -1393,8 +1405,14 @@ properties:
     jsonType: unknown
     example: null
   - key: ftt
+    alias: nextTripTime
+    title: Next Trip Time
     jsonType: integer
     example: 25200
+    rw: R/W
+    type: uint32
+    category: Config
+    description: Next Trip departure time in seconds since midnight (see Wattpilot.set_next_trip for DST handling)
   - key: ful
     alias: useDynamicPricing
     title: useDynamicPricing
