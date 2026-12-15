@@ -2131,6 +2131,45 @@ class TestSetNextTrip:
         """Without an argument the helper evaluates the current time."""
         assert isinstance(client_mod._is_local_dst_active(), bool)
 
+    @pytest.mark.skipif(not hasattr(time, "tzset"), reason="time.tzset is POSIX only")
+    @pytest.mark.parametrize(
+        ("timestamp", "expected_trip_time"),
+        [
+            (1784116800, 32400),  # 2026-07-15 12:00 UTC, CEST: 8*3600 + 3600
+            (1768478400, 28800),  # 2026-01-15 12:00 UTC, CET: 8*3600
+        ],
+    )
+    async def test_set_next_trip_end_to_end_with_real_timezone(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        wattpilot_client: Wattpilot,
+        mock_server: MockWattpilotServer,
+        timestamp: int,
+        expected_trip_time: int,
+    ) -> None:
+        """set_next_trip applies the DST hour using real Europe/Berlin rules (#61).
+
+        Only the clock is pinned (``time.localtime()`` without argument returns
+        the given instant); the timezone rules and the helper are not stubbed.
+        """
+        monkeypatch.setenv("TZ", "Europe/Berlin")
+        time.tzset()
+        real_localtime = time.localtime
+        try:
+            await mock_server.send_to_all({"type": "deltaStatus", "status": {"tds": 1}})
+            await asyncio.sleep(0.1)
+
+            def pinned_localtime(at: float | None = None) -> time.struct_time:
+                return real_localtime(timestamp if at is None else at)
+
+            with patch.object(client_mod.time, "localtime", pinned_localtime):
+                await wattpilot_client.set_next_trip(datetime.time(8, 0, 0))
+            await asyncio.sleep(0.1)
+            assert wattpilot_client.next_trip_time == expected_trip_time
+        finally:
+            monkeypatch.undo()
+            time.tzset()
+
     async def test_set_next_trip_no_dst(self, wattpilot_client: Wattpilot) -> None:
         """set_next_trip without DST (tds=0)."""
         t = datetime.time(6, 30, 0)
