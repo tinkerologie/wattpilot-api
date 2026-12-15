@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `set_next_trip` now adds the one-hour DST offset when `tds` is `1` or `2` and DST is in effect in the system timezone. The previous check used `datetime.now().astimezone().dst()`, which is always `None` for the fixed-offset timezone that `astimezone()` returns, so the offset was never applied ([#61](https://github.com/tinkerologie/wattpilot-api/issues/61)).
+
 ## [1.7.0] - 2026-12-13
 
 ### Added
