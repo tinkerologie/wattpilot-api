@@ -7,6 +7,7 @@ import contextlib
 import datetime
 import json
 import threading
+import time
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -2064,38 +2065,13 @@ class TestSetNextTrip:
         mock_server: MockWattpilotServer,
     ) -> None:
         """set_next_trip adjusts +3600 when DST is enabled and currently active."""
-        # Enable DST on the charger
         await mock_server.send_to_all({"type": "deltaStatus", "status": {"tds": 1}})
         await asyncio.sleep(0.1)
 
-        # Mock DST as currently active
-        class FakeNow:
-            def astimezone(self):
-                return type(
-                    "TZ",
-                    (),
-                    {"dst": lambda self: datetime.timedelta(hours=1)},
-                )()
-
-        with patch("wattpilot_api.client.datetime") as mock_dt:
-            mock_dt.UTC = datetime.UTC
-            mock_dt.datetime = type(
-                "datetime",
-                (),
-                {
-                    "now": staticmethod(
-                        lambda tz=None: FakeNow() if tz is None else datetime.datetime.now(tz)
-                    ),
-                    "__instancecheck__": datetime.datetime.__instancecheck__,
-                },
-            )
-            mock_dt.timedelta = datetime.timedelta
-
-            t = datetime.time(8, 0, 0)
-            await wattpilot_client.set_next_trip(t)
-            await asyncio.sleep(0.1)
-            # 8*3600 + 3600 = 32400
-            assert wattpilot_client.next_trip_time == 32400
+        with patch.object(client_mod, "_is_local_dst_active", return_value=True):
+            await wattpilot_client.set_next_trip(datetime.time(8, 0, 0))
+        await asyncio.sleep(0.1)
+        assert wattpilot_client.next_trip_time == 32400  # 8*3600 + 3600
 
     async def test_set_next_trip_with_us_dst(
         self,
@@ -2106,30 +2082,10 @@ class TestSetNextTrip:
         await mock_server.send_to_all({"type": "deltaStatus", "status": {"tds": 2}})
         await asyncio.sleep(0.1)
 
-        # Mock DST as currently active
-        class FakeNow:
-            def astimezone(self):
-                return type("TZ", (), {"dst": lambda self: datetime.timedelta(hours=1)})()
-
-        with patch("wattpilot_api.client.datetime") as mock_dt:
-            mock_dt.UTC = datetime.UTC
-            mock_dt.datetime = type(
-                "datetime",
-                (),
-                {
-                    "now": staticmethod(
-                        lambda tz=None: FakeNow() if tz is None else datetime.datetime.now(tz)
-                    ),
-                    "__instancecheck__": datetime.datetime.__instancecheck__,
-                },
-            )
-            mock_dt.timedelta = datetime.timedelta
-
-            t = datetime.time(8, 0, 0)
-            await wattpilot_client.set_next_trip(t)
-            await asyncio.sleep(0.1)
-            # 8*3600 + 3600 = 32400
-            assert wattpilot_client.next_trip_time == 32400
+        with patch.object(client_mod, "_is_local_dst_active", return_value=True):
+            await wattpilot_client.set_next_trip(datetime.time(8, 0, 0))
+        await asyncio.sleep(0.1)
+        assert wattpilot_client.next_trip_time == 32400  # 8*3600 + 3600
 
     async def test_set_next_trip_dst_enabled_but_not_active(
         self,
@@ -2140,30 +2096,79 @@ class TestSetNextTrip:
         await mock_server.send_to_all({"type": "deltaStatus", "status": {"tds": 1}})
         await asyncio.sleep(0.1)
 
-        # Mock DST as NOT currently active
-        class FakeNow:
-            def astimezone(self):
-                return type("TZ", (), {"dst": lambda self: datetime.timedelta(0)})()
+        with patch.object(client_mod, "_is_local_dst_active", return_value=False):
+            await wattpilot_client.set_next_trip(datetime.time(8, 0, 0))
+        await asyncio.sleep(0.1)
+        assert wattpilot_client.next_trip_time == 28800  # 8*3600
 
-        with patch("wattpilot_api.client.datetime") as mock_dt:
-            mock_dt.UTC = datetime.UTC
-            mock_dt.datetime = type(
-                "datetime",
-                (),
-                {
-                    "now": staticmethod(
-                        lambda tz=None: FakeNow() if tz is None else datetime.datetime.now(tz)
-                    ),
-                    "__instancecheck__": datetime.datetime.__instancecheck__,
-                },
-            )
-            mock_dt.timedelta = datetime.timedelta
+    @pytest.mark.skipif(not hasattr(time, "tzset"), reason="time.tzset is POSIX only")
+    @pytest.mark.parametrize(
+        ("tz_name", "timestamp", "expected"),
+        [
+            ("Europe/Berlin", 1784116800, True),  # 2026-07-15 12:00 UTC (summer)
+            ("Europe/Berlin", 1768478400, False),  # 2026-01-15 12:00 UTC (winter)
+            ("America/New_York", 1784116800, True),
+            ("UTC", 1784116800, False),
+        ],
+    )
+    def test_is_local_dst_active_uses_real_timezone_rules(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tz_name: str,
+        timestamp: int,
+        expected: bool,
+    ) -> None:
+        """DST detection follows the system timezone without any stubbing (#61)."""
+        monkeypatch.setenv("TZ", tz_name)
+        time.tzset()
+        try:
+            assert client_mod._is_local_dst_active(timestamp) is expected
+        finally:
+            monkeypatch.undo()
+            time.tzset()
 
-            t = datetime.time(8, 0, 0)
-            await wattpilot_client.set_next_trip(t)
+    def test_is_local_dst_active_defaults_to_current_time(self) -> None:
+        """Without an argument the helper evaluates the current time."""
+        assert isinstance(client_mod._is_local_dst_active(), bool)
+
+    @pytest.mark.skipif(not hasattr(time, "tzset"), reason="time.tzset is POSIX only")
+    @pytest.mark.parametrize(
+        ("timestamp", "expected_trip_time"),
+        [
+            (1784116800, 32400),  # 2026-07-15 12:00 UTC, CEST: 8*3600 + 3600
+            (1768478400, 28800),  # 2026-01-15 12:00 UTC, CET: 8*3600
+        ],
+    )
+    async def test_set_next_trip_end_to_end_with_real_timezone(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        wattpilot_client: Wattpilot,
+        mock_server: MockWattpilotServer,
+        timestamp: int,
+        expected_trip_time: int,
+    ) -> None:
+        """set_next_trip applies the DST hour using real Europe/Berlin rules (#61).
+
+        Only the clock is pinned (``time.localtime()`` without argument returns
+        the given instant); the timezone rules and the helper are not stubbed.
+        """
+        monkeypatch.setenv("TZ", "Europe/Berlin")
+        time.tzset()
+        real_localtime = time.localtime
+        try:
+            await mock_server.send_to_all({"type": "deltaStatus", "status": {"tds": 1}})
             await asyncio.sleep(0.1)
-            # No DST offset: 8*3600 = 28800
-            assert wattpilot_client.next_trip_time == 28800
+
+            def pinned_localtime(at: float | None = None) -> time.struct_time:
+                return real_localtime(timestamp if at is None else at)
+
+            with patch.object(client_mod.time, "localtime", pinned_localtime):
+                await wattpilot_client.set_next_trip(datetime.time(8, 0, 0))
+            await asyncio.sleep(0.1)
+            assert wattpilot_client.next_trip_time == expected_trip_time
+        finally:
+            monkeypatch.undo()
+            time.tzset()
 
     async def test_set_next_trip_no_dst(self, wattpilot_client: Wattpilot) -> None:
         """set_next_trip without DST (tds=0)."""

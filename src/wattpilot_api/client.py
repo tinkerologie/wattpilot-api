@@ -8,6 +8,7 @@ import datetime
 import inspect
 import json
 import logging
+import time
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -42,6 +43,19 @@ CLOUD_API_BASE_URL = "https://app.wattpilot.io/app"
 type PropertyCallback = Callable[[str, Any], Any]
 type MessageCallback = Callable[[dict[str, Any]], Any]
 type ConnectionCallback = Callable[[bool], Any]
+
+
+def _is_local_dst_active(at: float | None = None) -> bool:
+    """Return whether daylight saving time is in effect in the system timezone.
+
+    ``datetime.now().astimezone()`` yields a fixed-offset ``datetime.timezone``
+    whose ``dst()`` is always ``None``, so it cannot be used for this check.
+    ``time.localtime()`` consults the system timezone rules instead.
+
+    Args:
+        at: POSIX timestamp to check. Defaults to the current time.
+    """
+    return time.localtime(at).tm_isdst > 0
 
 
 class Wattpilot:
@@ -888,10 +902,8 @@ class Wattpilot:
         timestamp = departure_time.hour * 3600 + departure_time.minute * 60 + departure_time.second
 
         tds = self._all_props.get("tds")
-        if tds is not None and int(tds) in (1, 2):
-            local_now = datetime.datetime.now().astimezone()
-            if local_now.dst() and local_now.dst() != datetime.timedelta(0):
-                timestamp += 3600
+        if tds is not None and int(tds) in (1, 2) and _is_local_dst_active():
+            timestamp += 3600
 
         await self.set_property("ftt", timestamp)
 
