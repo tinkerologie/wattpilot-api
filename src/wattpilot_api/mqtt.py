@@ -159,6 +159,8 @@ class MqttBridge:
             hostname=self._config.host,
             port=self._config.port,
             identifier=self._config.client_id,
+            username=self._config.username,
+            password=self._config.password,
         )
         await self._client.__aenter__()
 

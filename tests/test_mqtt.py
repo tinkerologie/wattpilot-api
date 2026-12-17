@@ -384,6 +384,40 @@ class TestMqttBridgeStartStop:
         with contextlib.suppress(asyncio.CancelledError):
             await bridge._listen_task
 
+    @pytest.mark.parametrize(
+        ("config_kwargs", "expected_user", "expected_password"),
+        [
+            ({}, None, None),
+            ({"username": "user", "password": "secret"}, "user", "secret"),
+            ({"username": "user"}, "user", None),
+        ],
+    )
+    @patch("wattpilot_api.mqtt.aiomqtt.Client")
+    async def test_start_passes_credentials(
+        self,
+        mock_client_cls: MagicMock,
+        config_kwargs: dict[str, str],
+        expected_user: str | None,
+        expected_password: str | None,
+    ) -> None:
+        mock_client = MagicMock()
+        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+        mock_client.publish = AsyncMock()
+        mock_client.subscribe = AsyncMock()
+        mock_client.messages = self._make_async_iter([])
+        mock_client_cls.return_value = mock_client
+
+        bridge = MqttBridge(_make_mock_wp(), _make_config(**config_kwargs), _make_api_def())
+        await bridge.start()
+
+        kwargs = mock_client_cls.call_args.kwargs
+        assert kwargs["username"] == expected_user
+        assert kwargs["password"] == expected_password
+
+        bridge._listen_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await bridge._listen_task
+
     async def test_stop_with_client(self) -> None:
         wp = _make_mock_wp()
         bridge = MqttBridge(wp, _make_config(), _make_api_def())

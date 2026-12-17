@@ -94,6 +94,9 @@ export WATTPILOT_HOST=192.168.1.100
 export WATTPILOT_PASSWORD=your_password
 export MQTT_ENABLED=true
 export MQTT_HOST=your_mqtt_broker
+# Optional, only if the broker requires authentication
+export MQTT_USERNAME=your_mqtt_user
+export MQTT_PASSWORD=your_mqtt_password
 export HA_ENABLED=true
 wattpilotshell
 ```

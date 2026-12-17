@@ -475,6 +475,8 @@ def _load_config_from_env() -> dict[str, Any]:
         host=mqtt_host if mqtt_enabled else "",
         port=int(os.environ.get("MQTT_PORT", "1883")),
         client_id=os.environ.get("MQTT_CLIENT_ID", "wattpilot2mqtt"),
+        username=os.environ.get("MQTT_USERNAME") or None,
+        password=os.environ.get("MQTT_PASSWORD") or None,
         topic_base=os.environ.get("MQTT_TOPIC_BASE", "wattpilot"),
         topic_messages=os.environ.get("MQTT_TOPIC_MESSAGES", "{baseTopic}/messages/{messageType}"),
         topic_property_base=os.environ.get(
