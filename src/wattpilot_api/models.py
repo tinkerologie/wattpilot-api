@@ -79,6 +79,8 @@ class MqttConfig:
     host: str = ""
     port: int = 1883
     client_id: str = "wattpilot2mqtt"
+    username: str | None = None
+    password: str | None = field(default=None, repr=False)
     topic_base: str = "wattpilot"
     topic_messages: str = "{baseTopic}/messages/{messageType}"
     topic_property_base: str = "{baseTopic}/properties/{propName}"

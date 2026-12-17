@@ -2,9 +2,43 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from wattpilot_api.definition import ApiDefinition
 from wattpilot_api.models import HaConfig, MqttConfig
-from wattpilot_api.shell import WattpilotShell, _env_bool
+from wattpilot_api.shell import WattpilotShell, _env_bool, _load_config_from_env
+
+if TYPE_CHECKING:
+    import pytest
+
+
+class TestLoadConfigFromEnv:
+    def test_mqtt_credentials_default_to_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("WATTPILOT_HOST", "192.168.1.1")
+        monkeypatch.setenv("WATTPILOT_PASSWORD", "pw")
+        monkeypatch.delenv("MQTT_USERNAME", raising=False)
+        monkeypatch.delenv("MQTT_PASSWORD", raising=False)
+        mqtt_config = _load_config_from_env()["mqtt_config"]
+        assert mqtt_config.username is None
+        assert mqtt_config.password is None
+
+    def test_mqtt_credentials_from_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("WATTPILOT_HOST", "192.168.1.1")
+        monkeypatch.setenv("WATTPILOT_PASSWORD", "pw")
+        monkeypatch.setenv("MQTT_USERNAME", "user")
+        monkeypatch.setenv("MQTT_PASSWORD", "secret")
+        mqtt_config = _load_config_from_env()["mqtt_config"]
+        assert mqtt_config.username == "user"
+        assert mqtt_config.password == "secret"
+
+    def test_empty_mqtt_credentials_are_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("WATTPILOT_HOST", "192.168.1.1")
+        monkeypatch.setenv("WATTPILOT_PASSWORD", "pw")
+        monkeypatch.setenv("MQTT_USERNAME", "")
+        monkeypatch.setenv("MQTT_PASSWORD", "")
+        mqtt_config = _load_config_from_env()["mqtt_config"]
+        assert mqtt_config.username is None
+        assert mqtt_config.password is None
 
 
 class TestEnvBool:

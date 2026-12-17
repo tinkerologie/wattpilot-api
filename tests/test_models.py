@@ -95,6 +95,21 @@ class TestMqttConfig:
         assert config.port == 8883
         assert config.properties == ["amp", "car"]
 
+    def test_credentials_default_to_none(self) -> None:
+        config = MqttConfig()
+        assert config.username is None
+        assert config.password is None
+
+    def test_credentials_custom(self) -> None:
+        config = MqttConfig(username="user", password="secret")
+        assert config.username == "user"
+        assert config.password == "secret"
+
+    def test_password_not_in_repr(self) -> None:
+        config = MqttConfig(username="user", password="secret")
+        assert "secret" not in repr(config)
+        assert "user" in repr(config)
+
     def test_frozen(self) -> None:
         config = MqttConfig()
         with pytest.raises(AttributeError):
