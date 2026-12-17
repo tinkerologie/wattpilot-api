@@ -105,6 +105,19 @@ class TestLoadApiDefinition:
         assert len(api_def.properties) > 0
         assert "amp" in api_def.properties
 
+    @pytest.mark.parametrize(
+        ("key", "json_type", "dtype"),
+        [("ftt", "integer", "uint32"), ("fte", "integer", "uint32"), ("fre", "boolean", "bool")],
+    )
+    def test_next_trip_property_metadata(self, key: str, json_type: str, dtype: str) -> None:
+        """ftt, fte and fre are writable Config properties with a description (#62)."""
+        prop = load_api_definition().properties[key]
+        assert prop["jsonType"] == json_type
+        assert prop["rw"] == "R/W"
+        assert prop["type"] == dtype
+        assert prop["category"] == "Config"
+        assert prop["description"]
+
     def test_pdt_property_definition(self) -> None:
         api_def = load_api_definition()
         assert "pdt" in api_def.properties
