@@ -154,7 +154,11 @@ class MqttBridge:
         self._properties = value
 
     async def start(self) -> None:
-        """Connect to the MQTT broker and start publishing."""
+        """Connect to the MQTT broker and start publishing.
+
+        Registers a Last Will so the broker publishes ``offline`` (retained) on
+        ``topic_available`` if the connection is lost without a clean disconnect.
+        """
         available_topic = self._subst(self._config.topic_available, {})
         self._client = aiomqtt.Client(
             hostname=self._config.host,
