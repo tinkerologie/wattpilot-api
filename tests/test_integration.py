@@ -306,7 +306,7 @@ class TestRealDeviceNextTrip:
     async def test_set_next_trip_energy(self, skip_if_no_device: None) -> None:
         async with Wattpilot(INTEGRATION_HOST, INTEGRATION_PASSWORD) as wp:
             original = wp.next_trip_energy
-            await wp.set_next_trip_energy(15.0)
+            await wp.set_next_trip_energy(15000)
             await asyncio.sleep(0.5)
             # Restore original
             if original is not None:

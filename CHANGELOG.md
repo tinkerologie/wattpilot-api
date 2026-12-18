@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added optional `username` and `password` to `MqttConfig` (default `None`, no authentication) and passed them to the broker connection in `MqttBridge.start()`. `wattpilotshell` reads them from `MQTT_USERNAME` and `MQTT_PASSWORD`. The password is excluded from `repr()` ([#64](https://github.com/tinkerologie/wattpilot-api/issues/64)).
 - Added `rw: R/W`, `type`, `category`, `alias`, `title` and `description` for the Next Trip properties `ftt` (departure time, seconds since midnight), `fte` (energy target, Wh) and `fre` to `wattpilot.yaml`, so `MqttBridge` accepts `.../set` commands for them. The `fre` description is marked as unconfirmed until verified on a device ([#62](https://github.com/tinkerologie/wattpilot-api/issues/62)).
 
+### Changed
+- **Breaking for keyword callers:** `Wattpilot.set_next_trip_energy` now takes `energy_wh: int | float` instead of `energy_kwh`. The unit is Wh, matching `next_trip_energy` and the `fte` wire unit. Positional callers are unaffected. A keyword call with `energy_kwh=` now raises `TypeError` instead of writing 1000× too little energy ([#63](https://github.com/tinkerologie/wattpilot-api/issues/63)).
+- `set_next_trip_energy` raises `ValueError` for a negative `energy_wh` before it writes `esk` or `fte`, and writes `round(energy_wh)` as a whole number to `fte`. The docstring states that `esk = True` only sets the Fronius app's display mode and does not change the unit of `fte` ([#63](https://github.com/tinkerologie/wattpilot-api/issues/63)).
+
 ## [1.7.0] - 2026-12-13
 
 ### Added
