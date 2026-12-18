@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `set_next_trip` now adds the one-hour DST offset when `tds` is `1` or `2` and DST is in effect in the system timezone. The previous check used `datetime.now().astimezone().dst()`, which is always `None` for the fixed-offset timezone that `astimezone()` returns, so the offset was never applied ([#61](https://github.com/tinkerologie/wattpilot-api/issues/61)).
 
 ### Added
+- Added domain glossary (`GLOSSARY.md`) and ADR-0001 (`docs/adr/0001-next-trip-energy-units-in-wh.md`) documenting the Wh unit contract for Next Trip Energy (`fte`) and the app-only role of `esk` ([#63](https://github.com/tinkerologie/wattpilot-api/issues/63)).
 - Added optional `username` and `password` to `MqttConfig` (default `None`, no authentication) and passed them to the broker connection in `MqttBridge.start()`. `wattpilotshell` reads them from `MQTT_USERNAME` and `MQTT_PASSWORD`. The password is excluded from `repr()` ([#64](https://github.com/tinkerologie/wattpilot-api/issues/64)).
 - Added `rw: R/W`, `type`, `category`, `alias`, `title` and `description` for the Next Trip properties `ftt` (departure time, seconds since midnight), `fte` (energy target, Wh) and `fre` to `wattpilot.yaml`, so `MqttBridge` accepts `.../set` commands for them. The `fre` description is marked as unconfirmed until verified on a device ([#62](https://github.com/tinkerologie/wattpilot-api/issues/62)).
 
