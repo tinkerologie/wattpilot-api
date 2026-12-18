@@ -296,12 +296,7 @@ class WattpilotShell:
                 self._mqtt = None
             print("MQTT bridge stopped.")
         elif subcmd == "status":
-            if self._mqtt is None:
-                print("MQTT bridge is stopped.")
-            else:
-                link = "connected" if self._mqtt.connected else "disconnected"
-                mode = ", read-only" if self._mqtt.read_only else ""
-                print(f"MQTT bridge is running, broker {link}{mode}.")
+            print(f"MQTT bridge is {'running' if self._mqtt else 'stopped'}.")
         elif subcmd == "properties":
             props = self._mqtt.properties if self._mqtt else []
             print(f"MQTT properties: {props}")

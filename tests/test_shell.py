@@ -76,32 +76,6 @@ class TestLoadConfigFromEnvReconnectReadOnly:
         assert cfg.reconnect_max_attempts == 5
 
 
-class TestMqttStatusCommand:
-    async def test_status_shows_connection_and_mode(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        from unittest.mock import MagicMock
-
-        shell = WattpilotShell(
-            api_def=ApiDefinition(),
-            mqtt_config=MqttConfig(),
-            ha_config=HaConfig(),
-            host="x",
-            password="x",
-        )
-        shell._wp = MagicMock(connected=True)
-        await shell._cmd_mqtt("status")
-        assert "stopped" in capsys.readouterr().out
-
-        shell._mqtt = MagicMock(connected=True, read_only=True)
-        await shell._cmd_mqtt("status")
-        assert "broker connected, read-only" in capsys.readouterr().out
-
-        shell._mqtt = MagicMock(connected=False, read_only=False)
-        await shell._cmd_mqtt("status")
-        assert "broker disconnected." in capsys.readouterr().out
-
-
 class TestEnvBool:
     def test_none(self) -> None:
         assert _env_bool(None) is False
