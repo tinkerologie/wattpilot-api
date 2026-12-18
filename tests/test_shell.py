@@ -41,6 +41,41 @@ class TestLoadConfigFromEnv:
         assert mqtt_config.password is None
 
 
+class TestLoadConfigFromEnvReconnectReadOnly:
+    def test_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("WATTPILOT_HOST", "192.168.1.1")
+        monkeypatch.setenv("WATTPILOT_PASSWORD", "pw")
+        for name in (
+            "MQTT_READ_ONLY",
+            "MQTT_AUTO_RECONNECT",
+            "MQTT_RECONNECT_DELAY_MIN",
+            "MQTT_RECONNECT_DELAY_MAX",
+            "MQTT_RECONNECT_MAX_ATTEMPTS",
+        ):
+            monkeypatch.delenv(name, raising=False)
+        cfg = _load_config_from_env()["mqtt_config"]
+        assert cfg.read_only is False
+        assert cfg.auto_reconnect is True
+        assert cfg.reconnect_delay_min == 1.0
+        assert cfg.reconnect_delay_max == 60.0
+        assert cfg.reconnect_max_attempts is None
+
+    def test_from_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("WATTPILOT_HOST", "192.168.1.1")
+        monkeypatch.setenv("WATTPILOT_PASSWORD", "pw")
+        monkeypatch.setenv("MQTT_READ_ONLY", "true")
+        monkeypatch.setenv("MQTT_AUTO_RECONNECT", "false")
+        monkeypatch.setenv("MQTT_RECONNECT_DELAY_MIN", "2.5")
+        monkeypatch.setenv("MQTT_RECONNECT_DELAY_MAX", "30")
+        monkeypatch.setenv("MQTT_RECONNECT_MAX_ATTEMPTS", "5")
+        cfg = _load_config_from_env()["mqtt_config"]
+        assert cfg.read_only is True
+        assert cfg.auto_reconnect is False
+        assert cfg.reconnect_delay_min == 2.5
+        assert cfg.reconnect_delay_max == 30.0
+        assert cfg.reconnect_max_attempts == 5
+
+
 class TestEnvBool:
     def test_none(self) -> None:
         assert _env_bool(None) is False

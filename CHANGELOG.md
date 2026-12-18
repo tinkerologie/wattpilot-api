@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-19
+
+### Added
+- `MqttBridge` reconnects to the broker after a connection loss. It uses exponential backoff from `MqttConfig.reconnect_delay_min` (default 1 s) to `reconnect_delay_max` (default 60 s). After a reconnect, it publishes `online` again, subscribes to the set topics again and publishes the current property values again. `HomeAssistantDiscovery` sends its discovery configs again. `MqttConfig.auto_reconnect` (default `True`) disables the reconnect. `MqttConfig.reconnect_max_attempts` (default `None`, no limit) stops the bridge after a number of failed attempts in a sequence ([#73](https://github.com/tinkerologie/wattpilot-api/issues/73)).
+- `MqttBridge.wait_closed()` returns after `stop()`. It raises the last `aiomqtt.MqttError` if the bridge stops reconnecting, so a container can stop and start again. `MqttBridge.connected` and `MqttBridge.on_connection_change(callback)` tell the caller about the broker connection. The callback gets `True` or `False`, can be sync or async, and the method returns a function that removes the callback ([#73](https://github.com/tinkerologie/wattpilot-api/issues/73)).
+- `MqttConfig.read_only` (default `False`). In read-only mode, `MqttBridge` does not subscribe to the set topics and does not write MQTT commands to the charger. `HomeAssistantDiscovery` shows writable properties as sensors without a `command_topic` and removes the retained control config of an earlier writable run ([#73](https://github.com/tinkerologie/wattpilot-api/issues/73)).
+- `wattpilotshell` reads `MQTT_READ_ONLY`, `MQTT_AUTO_RECONNECT`, `MQTT_RECONNECT_DELAY_MIN`, `MQTT_RECONNECT_DELAY_MAX` and `MQTT_RECONNECT_MAX_ATTEMPTS`. ([#73](https://github.com/tinkerologie/wattpilot-api/issues/73)).
+
+### Fixed
+- A malformed `.../set` payload (for example `abc` for an integer property, or bytes that are not UTF-8) no longer stops the MQTT listener. Before this fix, the bridge ignored all later set commands and did not log an error. The bridge now logs the payload and continues ([#73](https://github.com/tinkerologie/wattpilot-api/issues/73)).
+- The bridge matches set topics against the escaped topic template. Regex characters in a topic base, for example `.`, match only themselves, and a topic with more levels does not match ([#73](https://github.com/tinkerologie/wattpilot-api/issues/73)).
+- While the broker is not connected, the bridge does not try to publish property changes, so the log does not fill with `MQTT publish failed` errors ([#73](https://github.com/tinkerologie/wattpilot-api/issues/73)).
+
+### Changed
+- `SECURITY.md` no longer lists pip-audit and Bandit runs as a security control ([#73](https://github.com/tinkerologie/wattpilot-api/issues/73)).
+
 ## [1.8.0] - 2026-12-19
 
 ### Fixed

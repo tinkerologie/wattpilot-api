@@ -469,6 +469,7 @@ def _load_config_from_env() -> dict[str, Any]:
         sys.exit(1)
 
     mqtt_enabled = _env_bool(os.environ.get("MQTT_ENABLED"))
+    max_attempts = os.environ.get("MQTT_RECONNECT_MAX_ATTEMPTS", "").strip()
     mqtt_host = os.environ.get("MQTT_HOST", "")
 
     mqtt_config = MqttConfig(
@@ -489,6 +490,11 @@ def _load_config_from_env() -> dict[str, Any]:
         publish_properties=_env_bool(os.environ.get("MQTT_PUBLISH_PROPERTIES", "true"), True),
         properties=os.environ.get("MQTT_PROPERTIES", "").split(),
         messages=os.environ.get("MQTT_MESSAGES", "").split(),
+        read_only=_env_bool(os.environ.get("MQTT_READ_ONLY")),
+        auto_reconnect=_env_bool(os.environ.get("MQTT_AUTO_RECONNECT", "true"), True),
+        reconnect_delay_min=float(os.environ.get("MQTT_RECONNECT_DELAY_MIN", "1")),
+        reconnect_delay_max=float(os.environ.get("MQTT_RECONNECT_DELAY_MAX", "60")),
+        reconnect_max_attempts=int(max_attempts) if max_attempts else None,
     )
 
     ha_config = HaConfig(

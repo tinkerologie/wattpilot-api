@@ -605,3 +605,370 @@ class TestMqttBridgeOnMqttMessage:
 
         await bridge._on_mqtt_message(msg)
         wp.set_property.assert_called_once()
+
+
+# ---- Broker reconnect and read-only mode (#73) ----
+
+
+class _FakeBroker:
+    """Stands in for the broker: records traffic and makes fake aiomqtt clients."""
+
+    def __init__(self) -> None:
+        self.clients: list[_FakeClient] = []
+        self.fail_connects = 0
+        self.fail_state_publish = False
+        self.published: list[tuple[str, Any, bool]] = []
+        self.subscribed: list[str] = []
+
+    def factory(self, **kwargs: Any) -> _FakeClient:
+        client = _FakeClient(self, kwargs)
+        self.clients.append(client)
+        return client
+
+
+class _FakeClient:
+    def __init__(self, broker: _FakeBroker, kwargs: dict[str, Any]) -> None:
+        self._broker = broker
+        self.kwargs = kwargs
+        self.queue: asyncio.Queue[Any] = asyncio.Queue()
+        self.exited = False
+        self.fail_publish = False
+
+    async def __aenter__(self) -> _FakeClient:
+        if self._broker.fail_connects > 0:
+            self._broker.fail_connects -= 1
+            import aiomqtt
+
+            raise aiomqtt.MqttError("[Errno 61] Connection refused")
+        return self
+
+    async def __aexit__(self, *args: Any) -> None:
+        self.exited = True
+
+    async def publish(
+        self, topic: str, payload: Any = None, qos: int = 0, retain: bool = False
+    ) -> None:
+        import aiomqtt
+
+        if self.fail_publish or (self._broker.fail_state_publish and topic.endswith("/state")):
+            raise aiomqtt.MqttError("Operation timed out")
+        self._broker.published.append((topic, payload, retain))
+
+    async def subscribe(self, topic: str) -> None:
+        self._broker.subscribed.append(topic)
+
+    @property
+    def messages(self) -> Any:
+        async def _gen() -> Any:
+            while True:
+                item = await self.queue.get()
+                if item is StopAsyncIteration:
+                    return
+                if isinstance(item, BaseException):
+                    raise item
+                yield item
+
+        return _gen()
+
+    def drop(self) -> None:
+        """Simulate a lost broker connection."""
+        import aiomqtt
+
+        self.queue.put_nowait(aiomqtt.MqttError("Disconnected during message iteration"))
+
+
+async def _wait_until(predicate: Any, timeout: float = 2.0) -> None:
+    async with asyncio.timeout(timeout):
+        while not predicate():
+            await asyncio.sleep(0.005)
+
+
+def _fast_config(**kwargs: Any) -> MqttConfig:
+    return _make_config(reconnect_delay_min=0.01, reconnect_delay_max=0.02, **kwargs)
+
+
+class TestMqttBridgeReconnect:
+    async def test_reconnects_resubscribes_and_republishes(self) -> None:
+        broker = _FakeBroker()
+        wp = _make_mock_wp()
+        bridge = MqttBridge(wp, _fast_config(), _make_api_def())
+        events: list[bool] = []
+        bridge.on_connection_change(events.append)
+
+        with patch("wattpilot_api.mqtt.aiomqtt.Client", side_effect=broker.factory):
+            await bridge.start()
+            assert bridge.connected is True
+            broker.published.clear()
+            broker.subscribed.clear()
+
+            broker.clients[0].drop()
+            await _wait_until(lambda: len(events) == 3)
+
+            assert events == [True, False, True]
+            assert bridge.connected is True
+            assert len(broker.clients) == 2
+            assert broker.clients[0].exited is True
+            # A new client re-announces availability, re-subscribes and republishes.
+            assert broker.published[0] == ("wattpilot/available", "online", True)
+            assert broker.subscribed == ["wattpilot/properties/+/set"]
+            assert ("wattpilot/properties/amp/state", "16", True) in broker.published
+            assert ("wattpilot/properties/lmo/state", "Default", True) in broker.published
+
+            # Set commands work on the new connection.
+            msg = MagicMock()
+            msg.topic = "wattpilot/properties/amp/set"
+            msg.payload = b"10"
+            broker.clients[1].queue.put_nowait(msg)
+            await _wait_until(lambda: wp.set_property.await_count == 1)
+            wp.set_property.assert_awaited_once_with("amp", 10)
+
+            await bridge.stop()
+            await bridge.wait_closed()
+        assert broker.published[-1] == ("wattpilot/available", "offline", True)
+        assert events == [True, False, True]
+
+    async def test_backoff_doubles_up_to_max(self) -> None:
+        broker = _FakeBroker()
+        bridge = MqttBridge(_make_mock_wp(), _fast_config(), _make_api_def())
+        with (
+            patch("wattpilot_api.mqtt.aiomqtt.Client", side_effect=broker.factory),
+            patch("wattpilot_api.mqtt._LOGGER") as logger,
+        ):
+            await bridge.start()
+            broker.fail_connects = 3
+            broker.clients[0].drop()
+            await _wait_until(lambda: len(broker.clients) == 5 and bridge.connected)
+            await bridge.stop()
+
+        delays = [
+            c.args[1] for c in logger.info.call_args_list if c.args[0].startswith("Reconnecting")
+        ]
+        assert delays == [0.01, 0.02, 0.02, 0.02]
+        assert logger.warning.call_count >= 4  # loss + 3 failed attempts
+
+    async def test_no_auto_reconnect_wait_closed_raises(self) -> None:
+        import aiomqtt
+
+        broker = _FakeBroker()
+        bridge = MqttBridge(_make_mock_wp(), _fast_config(auto_reconnect=False), _make_api_def())
+        events: list[bool] = []
+        bridge.on_connection_change(events.append)
+        with patch("wattpilot_api.mqtt.aiomqtt.Client", side_effect=broker.factory):
+            await bridge.start()
+            broker.clients[0].drop()
+            with pytest.raises(aiomqtt.MqttError, match="Disconnected"):
+                await asyncio.wait_for(bridge.wait_closed(), 2)
+        assert events == [True, False]
+        assert bridge.connected is False
+        assert len(broker.clients) == 1
+        # stop() after giving up is safe and clears the error.
+        await bridge.stop()
+        await bridge.wait_closed()
+
+    async def test_gives_up_after_max_attempts(self) -> None:
+        import aiomqtt
+
+        broker = _FakeBroker()
+        bridge = MqttBridge(
+            _make_mock_wp(), _fast_config(reconnect_max_attempts=2), _make_api_def()
+        )
+        with patch("wattpilot_api.mqtt.aiomqtt.Client", side_effect=broker.factory):
+            await bridge.start()
+            broker.fail_connects = 99
+            broker.clients[0].drop()
+            with pytest.raises(aiomqtt.MqttError, match="Connection refused"):
+                await asyncio.wait_for(bridge.wait_closed(), 2)
+        assert len(broker.clients) == 3  # first connection + 2 failed attempts
+
+    async def test_message_stream_end_is_a_connection_loss(self) -> None:
+        import aiomqtt
+
+        broker = _FakeBroker()
+        bridge = MqttBridge(_make_mock_wp(), _fast_config(auto_reconnect=False), _make_api_def())
+        with patch("wattpilot_api.mqtt.aiomqtt.Client", side_effect=broker.factory):
+            await bridge.start()
+            broker.clients[0].queue.put_nowait(StopAsyncIteration)
+            with pytest.raises(aiomqtt.MqttError, match="stream ended"):
+                await asyncio.wait_for(bridge.wait_closed(), 2)
+
+    async def test_republish_failure_is_logged(self) -> None:
+        broker = _FakeBroker()
+        events: list[bool] = []
+        bridge = MqttBridge(_make_mock_wp(), _fast_config(), _make_api_def())
+        bridge.on_connection_change(events.append)
+        with (
+            patch("wattpilot_api.mqtt.aiomqtt.Client", side_effect=broker.factory),
+            patch("wattpilot_api.mqtt._LOGGER") as logger,
+        ):
+            await bridge.start()
+            broker.fail_state_publish = True
+            broker.clients[0].drop()
+            await _wait_until(lambda: len(events) == 3)
+            await bridge.stop()
+        assert any("Republish" in c.args[0] for c in logger.warning.call_args_list)
+
+    async def test_connect_closes_client_when_setup_fails(self) -> None:
+        import aiomqtt
+
+        broker = _FakeBroker()
+        original = broker.factory
+
+        def failing_factory(**kwargs: Any) -> _FakeClient:
+            client = original(**kwargs)
+            client.fail_publish = True
+            return client
+
+        bridge = MqttBridge(_make_mock_wp(), _fast_config(), _make_api_def())
+        with (
+            patch("wattpilot_api.mqtt.aiomqtt.Client", side_effect=failing_factory),
+            pytest.raises(aiomqtt.MqttError),
+        ):
+            await bridge.start()
+        assert broker.clients[0].exited is True
+        assert bridge.connected is False
+
+    async def test_stop_ignores_failed_offline_publish(self) -> None:
+        broker = _FakeBroker()
+        bridge = MqttBridge(_make_mock_wp(), _fast_config(), _make_api_def())
+        with patch("wattpilot_api.mqtt.aiomqtt.Client", side_effect=broker.factory):
+            await bridge.start()
+            broker.clients[0].fail_publish = True
+            await bridge.stop()
+        assert broker.clients[0].exited is True
+        assert bridge.connected is False
+
+    async def test_wait_closed_before_start_returns(self) -> None:
+        bridge = MqttBridge(_make_mock_wp(), _fast_config(), _make_api_def())
+        await asyncio.wait_for(bridge.wait_closed(), 1)
+
+    async def test_property_change_while_disconnected_is_skipped(self) -> None:
+        bridge = MqttBridge(_make_mock_wp(), _fast_config(), _make_api_def())
+        bridge._on_property_change("amp", 16)
+        assert bridge._publish_tasks == set()
+
+
+class TestMqttBridgeConnectionCallbacks:
+    async def test_async_callback_awaited_and_errors_isolated(self) -> None:
+        bridge = MqttBridge(_make_mock_wp(), _fast_config(), _make_api_def())
+        seen: list[bool] = []
+
+        async def async_cb(state: bool) -> None:
+            seen.append(state)
+
+        def bad_cb(state: bool) -> None:
+            raise RuntimeError("boom")
+
+        bridge.on_connection_change(bad_cb)
+        bridge.on_connection_change(async_cb)
+        with patch("wattpilot_api.mqtt._LOGGER") as logger:
+            await bridge._notify_connection_change(True)
+        assert seen == [True]
+        logger.exception.assert_called_once()
+
+    async def test_unsubscribe(self) -> None:
+        bridge = MqttBridge(_make_mock_wp(), _fast_config(), _make_api_def())
+        seen: list[bool] = []
+        unsubscribe = bridge.on_connection_change(seen.append)
+        unsubscribe()
+        unsubscribe()  # a second call does nothing
+        await bridge._notify_connection_change(False)
+        assert seen == []
+
+
+class TestMqttBridgeReadOnly:
+    async def test_read_only_does_not_subscribe_or_write(self) -> None:
+        broker = _FakeBroker()
+        wp = _make_mock_wp()
+        bridge = MqttBridge(wp, _fast_config(read_only=True), _make_api_def())
+        assert bridge.read_only is True
+        with patch("wattpilot_api.mqtt.aiomqtt.Client", side_effect=broker.factory):
+            await bridge.start()
+            assert broker.subscribed == []
+            msg = MagicMock()
+            msg.topic = "wattpilot/properties/amp/set"
+            msg.payload = b"10"
+            await bridge._on_mqtt_message(msg)
+            # It still publishes availability and state.
+            assert ("wattpilot/available", "online", True) in broker.published
+            await bridge.stop()
+        wp.set_property.assert_not_called()
+
+    def test_read_only_defaults_to_false(self) -> None:
+        bridge = MqttBridge(_make_mock_wp(), _make_config(), _make_api_def())
+        assert bridge.read_only is False
+        assert MqttConfig().auto_reconnect is True
+        assert MqttConfig().reconnect_max_attempts is None
+
+
+class TestMqttBridgeMalformedPayload:
+    @pytest.mark.parametrize("payload", [b"abc", b"\xff\xfe", b"1.5"])
+    async def test_malformed_payload_is_logged_and_skipped(self, payload: bytes) -> None:
+        wp = _make_mock_wp()
+        bridge = MqttBridge(wp, _make_config(), _make_api_def())
+        msg = MagicMock()
+        msg.topic = "wattpilot/properties/amp/set"
+        msg.payload = payload
+        with patch("wattpilot_api.mqtt._LOGGER") as logger:
+            await bridge._on_mqtt_message(msg)
+        wp.set_property.assert_not_called()
+        logger.error.assert_called_once()
+
+    async def test_listener_survives_malformed_payload(self) -> None:
+        broker = _FakeBroker()
+        wp = _make_mock_wp()
+        bridge = MqttBridge(wp, _fast_config(), _make_api_def())
+        with patch("wattpilot_api.mqtt.aiomqtt.Client", side_effect=broker.factory):
+            await bridge.start()
+            bad, good = MagicMock(), MagicMock()
+            bad.topic = good.topic = "wattpilot/properties/amp/set"
+            bad.payload, good.payload = b"abc", b"12"
+            broker.clients[0].queue.put_nowait(bad)
+            broker.clients[0].queue.put_nowait(good)
+            await _wait_until(lambda: wp.set_property.await_count == 1)
+            await bridge.stop()
+        wp.set_property.assert_awaited_once_with("amp", 12)
+
+
+class TestMqttBridgeSetTopicMatching:
+    @pytest.mark.parametrize(
+        ("topic", "expected"),
+        [
+            ("wattpilot.v2/properties/amp/set", True),
+            ("wattpilotXv2/properties/amp/set", False),  # "." is not a wildcard
+            ("wattpilot.v2/properties/amp/set/extra", False),
+            ("wattpilot.v2/properties/a/b/set", False),
+        ],
+    )
+    async def test_set_topic_is_escaped_and_full_match(self, topic: str, expected: bool) -> None:
+        wp = _make_mock_wp()
+        bridge = MqttBridge(wp, _make_config(topic_base="wattpilot.v2"), _make_api_def())
+        msg = MagicMock()
+        msg.topic = topic
+        msg.payload = b"10"
+        await bridge._on_mqtt_message(msg)
+        assert wp.set_property.await_count == (1 if expected else 0)
+
+    async def test_stop_during_connect_setup_closes_client(self) -> None:
+        broker = _FakeBroker()
+        bridge = MqttBridge(_make_mock_wp(), _fast_config(), _make_api_def())
+        gate = asyncio.Event()
+
+        original = broker.factory
+
+        def slow_factory(**kwargs: Any) -> _FakeClient:
+            client = original(**kwargs)
+
+            async def slow_publish(*args: Any, **kw: Any) -> None:
+                await gate.wait()
+
+            client.publish = slow_publish  # type: ignore[method-assign]
+            return client
+
+        with patch("wattpilot_api.mqtt.aiomqtt.Client", side_effect=slow_factory):
+            task = asyncio.create_task(bridge.start())
+            await _wait_until(lambda: len(broker.clients) == 1)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert broker.clients[0].exited is True
+        assert bridge.connected is False

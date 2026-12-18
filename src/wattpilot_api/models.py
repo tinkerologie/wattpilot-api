@@ -91,6 +91,14 @@ class MqttConfig:
     publish_properties: bool = True
     properties: list[str] = field(default_factory=list)
     messages: list[str] = field(default_factory=list)
+    # Do not subscribe to set topics and do not write MQTT commands to the charger.
+    read_only: bool = False
+    # Reconnect to the broker with exponential backoff after a connection loss.
+    auto_reconnect: bool = True
+    reconnect_delay_min: float = 1.0
+    reconnect_delay_max: float = 60.0
+    # Stop after this many failed reconnect attempts in a row (None = no limit).
+    reconnect_max_attempts: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any
 from wattpilot_api.utils import JSONNamespaceEncoder
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from wattpilot_api.client import Wattpilot
     from wattpilot_api.definition import ApiDefinition
     from wattpilot_api.models import HaConfig
@@ -89,6 +91,7 @@ class HomeAssistantDiscovery:
         self._config = config
         self._api_def = api_def
         self._properties: list[str] = list(config.properties) if config.properties else []
+        self._unsubscribe_mqtt: Callable[[], None] | None = None
 
     @property
     def properties(self) -> list[str]:
@@ -183,7 +186,8 @@ class HomeAssistantDiscovery:
         if "valueMap" in pd:
             discovery_config["options"] = list(pd["valueMap"].values())
 
-        if pd.get("rw", "") == "R/W":
+        writable = pd.get("rw", "") == "R/W"
+        if writable and not self._mqtt.read_only:
             set_topic = substitute_topic(
                 self._mqtt._config.topic_property_set,
                 topic_subst,
@@ -207,10 +211,15 @@ class HomeAssistantDiscovery:
         )
 
         payload = "" if disable else json.dumps(discovery_config, cls=JSONNamespaceEncoder)
-        await self._mqtt._client.publish(config_topic, payload, retain=True)
+        # In read-only mode, an empty retained config removes a control that an
+        # earlier writable run advertised. The sensor mirror below stays.
+        control_payload = (
+            "" if writable and self._mqtt.read_only and component != "sensor" else payload
+        )
+        await self._mqtt._client.publish(config_topic, control_payload, retain=True)
 
         # Publish read-only sensor mirror for R/W properties
-        if pd.get("rw", "") == "R/W" and component != "sensor":
+        if writable and component != "sensor":
             if payload:
                 sensor_config = dict(discovery_config)
                 sensor_config.pop("command_topic", None)
@@ -245,6 +254,9 @@ class HomeAssistantDiscovery:
 
     async def stop(self) -> None:
         """Undiscover all properties."""
+        if self._unsubscribe_mqtt is not None:
+            self._unsubscribe_mqtt()
+            self._unsubscribe_mqtt = None
         for name in list(self._properties):
             await self.undiscover_property(name)
 
@@ -260,3 +272,14 @@ class HomeAssistantDiscovery:
             await asyncio.sleep(wait_time)
 
         await self.publish_initial_values()
+
+        # A broker that restarts without persistence loses the retained configs.
+        if self._unsubscribe_mqtt is None:
+            self._unsubscribe_mqtt = self._mqtt.on_connection_change(
+                self._on_mqtt_connection_change
+            )
+
+    async def _on_mqtt_connection_change(self, connected: bool) -> None:
+        """Send the discovery configs again after the bridge reconnects."""
+        if connected:
+            await self.discover_all()
