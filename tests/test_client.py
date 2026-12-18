@@ -2178,12 +2178,48 @@ class TestSetNextTrip:
         assert wattpilot_client.next_trip_time == 23400  # 6*3600 + 30*60
 
     async def test_set_next_trip_energy(self, wattpilot_client: Wattpilot) -> None:
-        """set_next_trip_energy sets esk=True then fte."""
-        await wattpilot_client.set_next_trip_energy(15.0)
+        """set_next_trip_energy sets esk=True then fte, in Wh."""
+        await wattpilot_client.set_next_trip_energy(15000)
         await asyncio.sleep(0.2)
-        # esk should have been set to True, fte to 15.0
         assert wattpilot_client.all_properties.get("esk") is True
-        assert wattpilot_client.next_trip_energy == 15.0
+        assert wattpilot_client.next_trip_energy == 15000
+
+    async def test_set_next_trip_energy_float_is_rounded_to_int_wh(
+        self, wattpilot_client: Wattpilot
+    ) -> None:
+        """A float Wh value is written as a whole-number Wh (uint32 on the wire)."""
+        await wattpilot_client.set_next_trip_energy(21599.6)
+        await asyncio.sleep(0.2)
+        assert wattpilot_client.next_trip_energy == 21600
+        assert isinstance(wattpilot_client.next_trip_energy, int)
+
+    async def test_set_next_trip_energy_int_wh(self, wattpilot_client: Wattpilot) -> None:
+        """An int Wh value is written unchanged."""
+        await wattpilot_client.set_next_trip_energy(21600)
+        await asyncio.sleep(0.2)
+        assert wattpilot_client.all_properties.get("esk") is True
+        assert wattpilot_client.next_trip_energy == 21600
+
+    async def test_set_next_trip_energy_rejects_negative_without_writing(
+        self, wattpilot_client: Wattpilot, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A negative value raises ValueError before esk or fte is written."""
+        calls: list[tuple[str, object]] = []
+
+        async def record(name: str, value: object) -> None:
+            calls.append((name, value))
+
+        monkeypatch.setattr(wattpilot_client, "set_property", record)
+        with pytest.raises(ValueError, match="energy_wh"):
+            await wattpilot_client.set_next_trip_energy(-1)
+        assert calls == []
+
+    async def test_set_next_trip_energy_keyword_energy_kwh_is_rejected(
+        self, wattpilot_client: Wattpilot
+    ) -> None:
+        """The old keyword name fails loudly instead of writing 1000x too little."""
+        with pytest.raises(TypeError):
+            await wattpilot_client.set_next_trip_energy(energy_kwh=15.0)  # type: ignore[call-arg]
 
 
 # ---- Issue #4: Cloud API ----

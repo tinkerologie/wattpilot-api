@@ -907,13 +907,22 @@ class Wattpilot:
 
         await self.set_property("ftt", timestamp)
 
-    async def set_next_trip_energy(self, energy_kwh: float) -> None:
-        """Set the energy requirement for the next trip in kWh.
+    async def set_next_trip_energy(self, energy_wh: int | float) -> None:
+        """Set the energy requirement for the next trip in Wh.
 
-        Automatically sets the energy unit to kWh before updating.
+        The value is written to ``fte``, which uses Wh on the wire, the same unit
+        as :attr:`next_trip_energy`. The value is rounded to a whole Wh.
+
+        ``esk`` is set to ``True`` only so the Fronius app shows energy in its
+        kWh display mode. It does not change the unit of ``fte``.
+
+        Raises :class:`ValueError` if *energy_wh* is negative. Nothing is written
+        in that case.
         """
+        if energy_wh < 0:
+            raise ValueError(f"energy_wh must be >= 0, got {energy_wh}")
         await self.set_property("esk", True)
-        await self.set_property("fte", energy_kwh)
+        await self.set_property("fte", round(energy_wh))
 
     async def enable_cloud_api(self, *, timeout: float = 10.0) -> CloudInfo:
         """Enable the go-e Cloud API and wait for the API key.
