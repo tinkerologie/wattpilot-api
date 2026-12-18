@@ -414,6 +414,30 @@ class TestMqttBridgeStartStop:
         assert kwargs["username"] == expected_user
         assert kwargs["password"] == expected_password
 
+        assert bridge._listen_task is not None
+        bridge._listen_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await bridge._listen_task
+
+    @patch("wattpilot_api.mqtt.aiomqtt.Client")
+    async def test_start_registers_last_will(self, mock_client_cls: MagicMock) -> None:
+        mock_client = MagicMock()
+        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+        mock_client.publish = AsyncMock()
+        mock_client.subscribe = AsyncMock()
+        mock_client.messages = self._make_async_iter([])
+        mock_client_cls.return_value = mock_client
+
+        bridge = MqttBridge(_make_mock_wp(), _make_config(), _make_api_def())
+        await bridge.start()
+
+        will = mock_client_cls.call_args.kwargs["will"]
+        assert will.topic == bridge._subst(bridge._config.topic_available, {})
+        assert will.payload == "offline"
+        assert will.qos == 0
+        assert will.retain is True
+
+        assert bridge._listen_task is not None
         bridge._listen_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await bridge._listen_task
