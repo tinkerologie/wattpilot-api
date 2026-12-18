@@ -1,66 +1,77 @@
 # Contributing to Wattpilot API Python Library
 
-Thank you for your interest in contributing to Wattpilot API Python Library. This project welcomes contributions from human developers and autonomous AI coding agents alike.
+Thank you for your interest in the Wattpilot API Python Library. This project accepts contributions from human developers and from autonomous AI coding agents.
 
-Python asynchronous library for communicating with Fronius Wattpilot EV chargers.
+The library is a Python asynchronous library that communicates with Fronius Wattpilot EV chargers.
 
-To maintain code quality, protect maintainer capacity, and prevent maintainer burnout, all contributors must follow the standardized development and governance workflow outlined below.
+All contributors must follow the standard development and governance workflow that follows. This workflow has these goals:
+
+- Keep the code quality high.
+- Protect the time of the maintainers.
+- Prevent maintainer burnout.
 
 ---
 
 ## Code of Conduct and Standards
 
 - Be respectful, constructive, and collaborative.
-- Zero secrets policy: Never commit passwords, tokens, API keys, private certificates, or personal data.
-- Anti-burnout principle: Perform full due diligence locally before opening pull requests or requesting review.
+- Zero secrets policy: Do not commit passwords, tokens, API keys, private certificates, or personal data.
+- Anti-burnout principle: Do full due diligence locally before you open a pull request or ask for a review.
 
 ---
 
 ## Development Workflow
 
-All contributions—whether submitted by humans or AI agents—must adhere to this step-by-step workflow:
+All contributions must follow this step-by-step workflow. This rule applies to contributions from humans and from AI agents.
 
 ### 1. Open a GitHub Issue First
-- Every bug fix, feature, or enhancement must start with an issue.
-- Use the appropriate GitHub Issue Form:
+- Start each bug fix, feature, or enhancement with an issue.
+- Use the applicable GitHub Issue Form:
   - Bug Report (`01-bug-report.yml`)
   - Enhancement Request (`02-enhancement-request.yml`)
-- Blank or unstructured issues are disabled. Pull requests without a corresponding issue will be closed.
+- You cannot open a blank or unstructured issue.
+- If a pull request has no related issue, the maintainers will close it.
 
 ### 2. Create a Dedicated Branch
-- Create a feature or bugfix branch off `main`:
+- Create a feature or bugfix branch from `main`:
   - Features: `git checkout -b feat/<issue-number>-<short-description>`
   - Fixes: `git checkout -b fix/<issue-number>-<short-description>`
   - Documentation: `git checkout -b docs/<issue-number>-<short-description>`
-- Never commit directly to the default branch (`main`).
+- Do not commit directly to the default branch (`main`).
 
 ### 3. Implementation and Local Validation
-- Implement changes following project conventions and the approved plan.
-- Update `CHANGELOG.md` under `## [Unreleased]` describing what changed and why.
-- Run all required local validation checks (tests with coverage, linters, type checkers, and formatters). Ensure all checks pass with zero errors and zero warnings.
+- Make the changes. Follow the project conventions and the approved plan.
+- In `CHANGELOG.md`, under `## [Unreleased]`, write what changed and why.
+- Run all the necessary local validation checks: tests with coverage, linters, type checkers, and formatters.
+- Make sure that all checks pass with zero errors and zero warnings.
 
 ### 4. Follow the Pull Request Template
-- Open a Pull Request using `.github/PULL_REQUEST_TEMPLATE.md`.
+- Use `.github/PULL_REQUEST_TEMPLATE.md` to open a Pull Request.
 - Complete all sections in the template:
   - Summary of changes
   - Linked issue keywords (`Fixes #<issue>`, `Closes #<issue>`, `Addresses #<issue>`)
   - Verification steps and pasted terminal output
-  - Mandatory Pre-Submission Governance checklist (every box must be checked)
+  - Mandatory Pre-Submission Governance checklist (check each box)
 
 ### 5. Open PR as DRAFT First
-- Pull requests MUST be opened in Draft mode (`gh pr create --draft` or choose "Create draft pull request" in GitHub).
-- Draft PRs allow CI workflows to run in isolation without triggering premature reviewer notifications or consuming unnecessary review capacity.
-- Verify that all CI checks pass in draft mode and confirm that everything is working as expected from your end.
+- Open each pull request in Draft mode. Use `gh pr create --draft`, or select "Create draft pull request" in GitHub.
+- In a draft PR, the CI workflows run in isolation. Reviewers do not get notifications too early, and the review time is not used unnecessarily.
+- Make sure that all CI checks pass in draft mode.
+- Make sure that everything works as you expect.
 
 ### 6. Mark Ready for Review
-- Only after all local and draft CI checks have succeeded, convert the pull request to "Ready for Review".
-- Pull requests marked ready for review with failing checks, incomplete templates, or unverified changes will be converted back to draft or closed.
+- When all local checks and draft CI checks pass, change the pull request to "Ready for Review". Do not do this before.
+- If a "Ready for Review" pull request has one of these problems, the maintainers will change it back to draft or close it:
+  - Checks that fail
+  - An incomplete template
+  - Changes that you did not verify
 
 ### 7. Automated Quality Gates and Merge Criteria
-Before a pull request can be merged, it must satisfy all automated quality gates:
-- GitHub Copilot Code Review: Must pass with no blocking feedback.
-- Codecov Coverage Reports: Must pass with zero errors, zero warnings, and no coverage regressions below the repository target.
-- Branch Ruleset Checks: All required status checks defined in the default branch ruleset must pass.
+A pull request must pass all automated quality gates before the maintainers can merge it:
+
+- GitHub Copilot Code Review: The review must pass with no blocking feedback.
+- Codecov Coverage Reports: The reports must pass with zero errors and zero warnings. The coverage must not decrease below the repository target.
+- Branch Ruleset Checks: All the necessary status checks in the default branch ruleset must pass.
 
 ---
 
@@ -68,8 +79,8 @@ Before a pull request can be merged, it must satisfy all automated quality gates
 
 ### Prerequisites and Setup
 
-- Python 3.10 or later
-- Dependencies installed via `uv sync` or `pip install -e ".[test,dev]"`
+- Python 3.12 or later
+- Dependencies that you install with `uv sync` or `pip install -e ".[test,dev]"`
 - Pre-commit (`pre-commit install`)
 
 ### Validation Commands
@@ -96,7 +107,7 @@ pre-commit run --all-files
 
 ## Commit Message Guidelines
 
-We follow Conventional Commits:
+This project uses Conventional Commits:
 
 - `feat(<scope>): <description>` — New feature
 - `fix(<scope>): <description>` — Bug fix
@@ -109,44 +120,52 @@ We follow Conventional Commits:
 
 ## Pull Request Governance Summary
 
-- No spam or back-to-back PRs: Batch related changes into a single PR.
-- AI-assisted PRs require human verification and local testing before submission.
-- All template checkboxes must be confirmed.
-- PRs must remain in Draft until verified.
+- No spam or back-to-back PRs: Put related changes into one PR.
+- Before you submit an AI-assisted PR, a human must verify it and test it locally.
+- Confirm all template checkboxes.
+- Keep a PR in Draft until you verify it.
 
 ## Issue and Pull Request Governance
 
-These rules apply to every contributor, including AI coding agents. The full org-wide rules are in
+These rules apply to all contributors, including AI coding agents. The full rules for the organization are in
 [GOVERNANCE.md](https://github.com/tinkerologie/.github/blob/main/GOVERNANCE.md).
 
-1. **Issue first.** Open an issue with the bug or enhancement template before opening a pull
-   request. Keep the title prefix `[Bug]:` or `[Enhancement]:`, followed by a space and the title.
-   Automation applies the `bug` or `enhancement` label when it can tell the type. The labeler skips issues labeled
-   `question`, `duplicate`, `invalid`, `wontfix`, or `no-type`, and never re-adds a type label that
-   a maintainer removed.
-2. **Link the issue.** In the PR's **Related Issues** section, write `Closes #<number>` (or `Fixes`
-   or `Resolves`) when the PR completely resolves the issue; these keywords close it on merge. Use
-   `Part of #<number>` or `Related to #<number>` for partial work. The linked issue must exist; an
-   issue in another public repository (`owner/repo#123`) is fine. Only authors with write access or
-   higher (maintainers) may write `None`, for housekeeping such as CI,
-   documentation, or dependency updates; PR governance rejects `None` from everyone else.
-3. **One change at a time.** Contributors without write access can have at most 2 open, non-draft
-   pull requests here. GitHub enforces this limit, and draft pull requests do not count toward it.
-   Do not open PRs that edit the same files as another open PR, such as `CHANGELOG.md`,
-   translations, `README.md`, or generated bundles. Wait for the first to merge, rebase, then
-   continue.
-4. **Act on the Tinkerologie-Bot report.** When PR governance fails, Tinkerologie-Bot posts one comment
-   listing every problem as a numbered item. Fix each item by editing the PR description or pushing
-   the missing change; the check re-runs and the comment updates to passed.
-5. **Rebase before review.** Rebase on `main` before marking a PR ready for review.
-6. **Resolve conflicts first.** When a PR gets the `conflicts` label, rebase on `main`,
-   resolve the conflicts (keep every `CHANGELOG.md` entry under `[Unreleased]`), re-run the tests,
-   and force-push before doing any other work.
-7. **Coverage.** `codecov/patch` must pass: at least 90% of added or changed lines must be
-   covered by tests. The gate is the percentage; still, add tests for the uncovered lines the
-   Codecov PR comment lists, and explain in the PR description any line you leave uncovered. Do
-   not lower coverage targets or add coverage ignore rules to make it pass.
-8. **Stale items.** Issues and PRs with no activity for 14 days are labeled `stale` and closed 30
-   days later unless there is new activity. These labels are exempt:
+1. **Issue first.** Before you open a pull request, open an issue with the bug or enhancement
+   template. Keep the title prefix `[Bug]:` or `[Enhancement]:`, then a space and the title.
+   If the automation can identify the type, it adds the `bug` or `enhancement` label. The labeler
+   does not change issues that have the label `question`, `duplicate`, `invalid`, `wontfix`, or
+   `no-type`. If a maintainer removed a type label, the labeler does not add it again.
+2. **Link the issue.** Write the link in the **Related Issues** section of the PR.
+   - If the PR fully solves the issue, write `Closes #<number>` (or `Fixes` or `Resolves`).
+     These keywords close the issue at merge.
+   - For partial work, use `Part of #<number>` or `Related to #<number>`.
+   - The linked issue must exist. You can link an issue in a different public repository
+     (`owner/repo#123`).
+   - Only authors with write access or higher (maintainers) can write `None`. They use it for
+     housekeeping, for example CI, documentation, or dependency updates. PR governance rejects
+     `None` from all other authors.
+3. **One change at a time.**
+   - A contributor without write access can have a maximum of 2 open, non-draft pull requests
+     here. GitHub applies this limit. Draft pull requests are not part of the count.
+   - Do not open a PR that edits the same files as a different open PR. Examples are
+     `CHANGELOG.md`, translations, `README.md`, or generated bundles. Wait until the maintainers
+     merge the first PR. Then rebase and continue.
+4. **Act on the Tinkerologie-Bot report.** If PR governance fails, Tinkerologie-Bot posts one comment.
+   The comment shows each problem as a numbered item. To fix an item, edit the PR description or push
+   the missing change. The check then runs again, and the comment changes to passed.
+5. **Rebase before review.** Before you mark a PR ready for review, rebase on `main`.
+6. **Resolve conflicts first.** If a PR gets the `conflicts` label, do these steps before all other work:
+   1. Rebase on `main`.
+   2. Resolve the conflicts. Keep each `CHANGELOG.md` entry under `[Unreleased]`.
+   3. Run the tests again.
+   4. Force-push.
+7. **Coverage.** `codecov/patch` must pass.
+   - Tests must cover a minimum of 90% of the added or changed lines. The gate is the percentage.
+   - But add tests for the uncovered lines that the Codecov PR comment shows. If you leave a line
+     uncovered, explain why in the PR description.
+   - Do not decrease coverage targets to make the check pass. Do not add coverage ignore rules to
+     make the check pass.
+8. **Stale items.** If an issue or PR has no activity for 14 days, it gets the `stale` label.
+   If there is no new activity in the next 30 days, the automation closes it. Items with these labels are exempt:
    - Issues: `pinned`, `security`, `confirmed`, `work-in-progress`, `priority: critical`, `priority: high`.
    - Pull requests: `pinned`, `security`, `work-in-progress`.

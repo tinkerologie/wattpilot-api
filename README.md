@@ -6,25 +6,32 @@
 [![codecov](https://codecov.io/gh/tinkerologie/wattpilot-api/graph/badge.svg?token=VC2EcDe58V)](https://codecov.io/gh/tinkerologie/wattpilot-api)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-Async Python library for Fronius Wattpilot Wallbox devices.
+This is an async Python library for Fronius Wattpilot Wallbox devices.
 
-Connects to Wattpilot EV chargers over WebSocket using a reverse-engineered API (the same protocol used by the official Wattpilot.Solar mobile app). Provides real-time property synchronization, an MQTT bridge, Home Assistant discovery, and an interactive CLI shell.
+The library connects to Wattpilot EV chargers over WebSocket. It uses a reverse-engineered API. The official Wattpilot.Solar mobile app uses the same protocol.
+
+The library gives you these functions:
+
+- Real-time property synchronization
+- An MQTT bridge
+- Home Assistant discovery
+- An interactive CLI shell
 
 ## Features
 
-- **Fully async** — built on `asyncio` and `websockets`, compatible with Home Assistant
-- **All Wattpilot hardware** — supports standard (V2) and Flex models via PBKDF2 and bcrypt authentication
-- **388+ properties** — access every charger property in real time
-- **MQTT bridge** — publish properties and subscribe to commands via `aiomqtt`
-- **Home Assistant discovery** — automatic entity creation with proper device classes
-- **Interactive shell** — async CLI with TAB completion via `prompt_toolkit`
-- **Type-safe** — full type hints, `mypy --strict`, PEP 561 `py.typed` marker
-- **100% test coverage** — 241 unit tests + 18 integration tests
+- **Fully async** — The library uses `asyncio` and `websockets`. It is compatible with Home Assistant.
+- **All Wattpilot hardware** — The library supports standard (V2) and Flex models. It uses PBKDF2 and bcrypt authentication.
+- **388+ properties** — You can get each charger property in real time.
+- **MQTT bridge** — The bridge uses `aiomqtt` to publish properties and to subscribe to commands.
+- **Home Assistant discovery** — The library makes entities automatically, with the correct device classes.
+- **Interactive shell** — The async CLI uses `prompt_toolkit` and has TAB completion.
+- **Type-safe** — The library has full type hints, passes `mypy --strict`, and has a PEP 561 `py.typed` marker.
+- **100% test coverage** — The library has more than 430 unit tests and 31 integration tests.
 
 ## Requirements
 
 - Python 3.12+
-- Local network access to a Fronius Wattpilot charger
+- Access to a Fronius Wattpilot charger on the local network
 
 ## Installation
 
@@ -32,7 +39,7 @@ Connects to Wattpilot EV chargers over WebSocket using a reverse-engineered API 
 pip install wattpilot-api
 ```
 
-For development:
+For development, use this command:
 
 ```bash
 pip install -e ".[dev]"
@@ -110,10 +117,11 @@ wattpilotshell
 | Wattpilot Home FLEX 22kW | bcrypt | Supported |
 | Wattpilot (cloud via Fronius API) | PBKDF2 | Supported |
 
-Authentication is auto-detected:
-1. If the `authRequired` message includes a `hash` field, that algorithm is used
-2. Otherwise, if `devicetype` is `wattpilot_flex`, bcrypt is used
-3. Otherwise, PBKDF2 is used (default)
+The library finds the authentication algorithm automatically:
+
+1. If the `authRequired` message has a `hash` field, the library uses that algorithm.
+2. If there is no `hash` field and `devicetype` is `wattpilot_flex`, the library uses bcrypt.
+3. In all other conditions, the library uses PBKDF2 (the default).
 
 ## API Reference
 
@@ -147,8 +155,8 @@ async with Wattpilot("192.168.1.100", "password") as wp:
 | Property | Type | Description |
 |---|---|---|
 | `wp.connected` | `bool` | Connection status |
-| `wp.session_id` | `int` | Monotonic session counter (increments on each `authSuccess`, preserved across disconnects) |
-| `wp.last_message_at` | `datetime \| None` | UTC timestamp of the last valid decoded JSON WebSocket message (`None` when disconnected) |
+| `wp.session_id` | `int` | Monotonic session counter (it increases at each `authSuccess` and does not change after a disconnect) |
+| `wp.last_message_at` | `datetime \| None` | UTC timestamp of the last valid decoded JSON WebSocket message (`None` if not connected) |
 | `wp.serial` | `str` | Device serial number |
 | `wp.name` | `str` | Device name |
 | `wp.manufacturer` | `str` | Manufacturer ("fronius") |
@@ -157,7 +165,7 @@ async with Wattpilot("192.168.1.100", "password") as wp:
 | `wp.amp` | `int` | Current amperage setting |
 | `wp.mode` | `int` | Charging mode (3=Default, 4=Eco, 5=NextTrip) |
 | `wp.car_connected` | `int` | Car status (1=No car, 2=Charging, 3=Ready, 4=Complete) |
-| `wp.allow_charging` | `bool` | Whether charging is allowed |
+| `wp.allow_charging` | `bool` | Shows if charging is allowed |
 | `wp.voltage1/2/3` | `float` | Phase voltages |
 | `wp.amps1/2/3` | `float` | Phase currents |
 | `wp.power1/2/3` | `float` | Phase power (kW) |
@@ -175,15 +183,26 @@ async with Wattpilot("192.168.1.100", "password") as wp:
 ### Commands
 
 ```python
-await wp.set_power(16)  # Set amperage (6-32)
+await wp.set_current(16)  # Set the charging current in A (6-32)
 await wp.set_mode(LoadMode.ECO)  # Set charging mode
+await wp.set_next_trip(datetime.time(7, 30))  # Set the Next Trip departure time
+await wp.set_next_trip_energy(21600)  # Set the Next Trip energy target in Wh
 await wp.set_property("fna", "MyCharger")  # Set any writable property
 ```
 
-Commands wait for the charger's acknowledgement. They raise `CommandError` when the
-charger rejects the value (for example a read-only key), `CommandTimeoutError` when no
-acknowledgement arrives within `command_timeout`, and `ConnectionError` when the
-connection closes first.
+Commands wait for the acknowledgement from the charger. A command raises one of these exceptions:
+
+- `CommandError` if the charger rejects the value (for example, a read-only key).
+- `CommandTimeoutError` if no acknowledgement arrives within `command_timeout`.
+- `ConnectionError` if the connection closes first.
+
+`set_next_trip_energy` uses Wh, the same unit as `next_trip_energy` and the `fte` property. Refer to [ADR-0001](docs/adr/0001-next-trip-energy-units-in-wh.md). The method raises `ValueError` before it writes a value in these conditions:
+
+- The value is negative.
+- The value is not finite (`nan` or `inf`).
+- The rounded value is more than the `uint32` maximum.
+
+If DST is active in the system timezone and `tds` is `1` or `2`, `set_next_trip` adds one hour to the departure time.
 
 ### Callbacks
 
@@ -200,14 +219,12 @@ unsub = wp.on_connection_change(lambda ready: print(f"ready={ready}"))
 unsub()
 ```
 
-When a connection drops or `disconnect()` is called, dynamic properties (`all_properties`,
-`allow_charging`, `power`, `car_connected`, `last_message_at`, etc.) are immediately
-cleared/reset to `None` while `session_id` and static device identity metadata (`serial`,
-`name`, `hostname`, `manufacturer`, `device_type`, `version`, `firmware`) are preserved.
+If the connection stops, or if you call `disconnect()`, the library changes the properties as follows:
 
-Async `on_message` callbacks run inline in the receive loop. Do not `await` a command
-(such as `set_property`) inside one: its acknowledgement cannot arrive while the loop is
-blocked, so the command times out. Schedule it with `asyncio.create_task()` instead.
+- The library immediately clears the dynamic properties or sets them to `None`. Examples are `all_properties`, `allow_charging`, `power`, `car_connected` and `last_message_at`.
+- The library keeps `session_id` and the static device identity metadata. This metadata is `serial`, `name`, `hostname`, `manufacturer`, `device_type`, `version` and `firmware`.
+
+Async `on_message` callbacks run inline in the receive loop. Do not `await` a command (for example, `set_property`) in such a callback. The acknowledgement cannot arrive while the loop is blocked, thus the command times out. Use `asyncio.create_task()` to schedule the command.
 
 ### Enums
 
@@ -246,7 +263,7 @@ except CommandError as err:
 
 ## MQTT Bridge
 
-The `MqttBridge` class publishes property changes to MQTT and subscribes to set commands.
+The `MqttBridge` class publishes property changes to MQTT. It also subscribes to set commands.
 
 ```python
 from wattpilot_api import Wattpilot, MqttBridge, MqttConfig
@@ -254,6 +271,8 @@ from wattpilot_api.definition import load_api_definition
 
 api_def = load_api_definition()
 config = MqttConfig(host="localhost", port=1883)
+# If the broker requires authentication, set username and password:
+# config = MqttConfig(host="localhost", username="user", password="secret")
 
 async with Wattpilot("192.168.1.100", "password") as wp:
     bridge = MqttBridge(wp, config, api_def)
@@ -261,6 +280,8 @@ async with Wattpilot("192.168.1.100", "password") as wp:
     # ... bridge publishes property changes to MQTT
     await bridge.stop()
 ```
+
+`MqttBridge.start()` registers an MQTT Last Will on `topic_available`. If the process stops without a clean disconnect, the broker publishes the retained value `offline`. `repr()` of `MqttConfig` does not show the password.
 
 ## Home Assistant Discovery
 
@@ -312,18 +333,19 @@ src/wattpilot_api/
 
 ## API Sources
 
-The WebSocket API has been reverse-engineered from multiple sources:
+The WebSocket API was reverse-engineered from these sources:
+
 - [go-eCharger API v1](https://github.com/goecharger/go-eCharger-API-v1/blob/master/go-eCharger%20API%20v1%20EN.md)
 - [go-eCharger API v2](https://github.com/goecharger/go-eCharger-API-v2/blob/main/apikeys-en.md)
 
 ## Changelog
 
-See [CHANGELOG.md](CHANGELOG.md) for version history, migration guide, and upstream issue fixes.
+Refer to [CHANGELOG.md](CHANGELOG.md) for the version history, the migration guide, and the fixes for upstream issues.
 
 ## License
 
-Apache License 2.0 — see [LICENSE](LICENSE) for details. Earlier releases were MIT licensed; see [NOTICE](NOTICE).
+This project uses the Apache License 2.0. Refer to [LICENSE](LICENSE) for the details. Earlier releases used the MIT license. Refer to [NOTICE](NOTICE).
 
 ## Disclaimer
 
-This project uses a reverse-engineered API and is not officially supported by Fronius. Use at your own risk.
+This project uses a reverse-engineered API. Fronius does not officially support this project. You use it at your own risk.

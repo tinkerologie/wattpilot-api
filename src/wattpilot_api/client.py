@@ -8,6 +8,7 @@ import datetime
 import inspect
 import json
 import logging
+import math
 import time
 from collections.abc import Callable
 from types import SimpleNamespace
@@ -43,6 +44,12 @@ CLOUD_API_BASE_URL = "https://app.wattpilot.io/app"
 type PropertyCallback = Callable[[str, Any], Any]
 type MessageCallback = Callable[[dict[str, Any]], Any]
 type ConnectionCallback = Callable[[bool], Any]
+
+_SECONDS_PER_DAY = 86400
+_UINT32_MAX = 0xFFFFFFFF
+# A deltaStatus can arrive before the fullStatus chunks (seen on firmware 42.5).
+# Readiness from deltas alone waits this long for a fullStatus to start.
+_DELTA_ONLY_INIT_GRACE = 2.0
 
 
 def _is_local_dst_active(at: float | None = None) -> bool:
@@ -126,6 +133,8 @@ class Wattpilot:
         # Dynamic session & property caches (initialized by _reset_dynamic_state)
         self._last_message_at: datetime.datetime | None
         self._partial_full_status_in_progress: bool
+        self._full_status_seen: bool
+        self._delta_init_handle: asyncio.TimerHandle | None = None
         self._voltage1: float | None
         self._voltage2: float | None
         self._voltage3: float | None
@@ -323,6 +332,8 @@ class Wattpilot:
         """Clear cached dynamic properties while preserving static device identity."""
         self._last_message_at = None
         self._partial_full_status_in_progress = False
+        self._full_status_seen = False
+        self._cancel_delta_init_timer()
         self._all_props.clear()
         self._voltage1 = None
         self._voltage2 = None
@@ -903,7 +914,8 @@ class Wattpilot:
 
         tds = self._all_props.get("tds")
         if tds is not None and int(tds) in (1, 2) and _is_local_dst_active():
-            timestamp += 3600
+            # ``ftt`` is seconds since midnight: a departure after 23:00 wraps.
+            timestamp = (timestamp + 3600) % _SECONDS_PER_DAY
 
         await self.set_property("ftt", timestamp)
 
@@ -916,13 +928,17 @@ class Wattpilot:
         ``esk`` is set to ``True`` only so the Fronius app shows energy in its
         kWh display mode. It does not change the unit of ``fte``.
 
-        Raises :class:`ValueError` if *energy_wh* is negative. Nothing is written
-        in that case.
+        Raises :class:`ValueError` if *energy_wh* is negative, not finite, or
+        rounds above the ``uint32`` range of ``fte``. Nothing is written in that
+        case.
         """
-        if energy_wh < 0:
-            raise ValueError(f"energy_wh must be >= 0, got {energy_wh}")
+        if not math.isfinite(energy_wh) or energy_wh < 0:
+            raise ValueError(f"energy_wh must be a finite value >= 0, got {energy_wh}")
+        wh = round(energy_wh)
+        if wh > _UINT32_MAX:
+            raise ValueError(f"energy_wh must be <= {_UINT32_MAX}, got {energy_wh}")
         await self.set_property("esk", True)
-        await self.set_property("fte", round(energy_wh))
+        await self.set_property("fte", wh)
 
     async def enable_cloud_api(self, *, timeout: float = 10.0) -> CloudInfo:
         """Enable the go-e Cloud API and wait for the API key.
@@ -1173,6 +1189,8 @@ class Wattpilot:
                 try:
                     self._all_props_initialized = False
                     self._partial_full_status_in_progress = False
+                    self._full_status_seen = False
+                    self._cancel_delta_init_timer()
                     self._connected_event.clear()
                     self._initialized_event.clear()
                     self._transport_drop_event.clear()
@@ -1299,6 +1317,8 @@ class Wattpilot:
         self._connected_event.set()  # Unblock connect() so it can check _auth_error
 
     def _on_full_status(self, msg: SimpleNamespace) -> None:
+        self._full_status_seen = True
+        self._cancel_delta_init_timer()
         props = msg.status.__dict__
         for key, value in props.items():
             self._update_property(key, value)
@@ -1312,8 +1332,27 @@ class Wattpilot:
         props = msg.status.__dict__
         for key, value in props.items():
             self._update_property(key, value)
-        if not self._all_props_initialized and not self._partial_full_status_in_progress:
+        if (
+            not self._all_props_initialized
+            and not self._full_status_seen
+            and self._delta_init_handle is None
+        ):
+            # Devices that never send fullStatus become ready from deltas alone,
+            # but only after a fullStatus had time to start: otherwise the session
+            # would be ready with an almost empty property cache.
+            self._delta_init_handle = asyncio.get_running_loop().call_later(
+                _DELTA_ONLY_INIT_GRACE, self._on_delta_init_grace_elapsed
+            )
+
+    def _on_delta_init_grace_elapsed(self) -> None:
+        self._delta_init_handle = None
+        if not self._full_status_seen and not self._all_props_initialized:
             self._mark_session_ready()
+
+    def _cancel_delta_init_timer(self) -> None:
+        if self._delta_init_handle is not None:
+            self._delta_init_handle.cancel()
+            self._delta_init_handle = None
 
     @staticmethod
     def _normalize_request_id(request_id: Any) -> str:
