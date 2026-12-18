@@ -2073,6 +2073,20 @@ class TestSetNextTrip:
         await asyncio.sleep(0.1)
         assert wattpilot_client.next_trip_time == 32400  # 8*3600 + 3600
 
+    async def test_set_next_trip_with_dst_wraps_past_midnight(
+        self,
+        wattpilot_client: Wattpilot,
+        mock_server: MockWattpilotServer,
+    ) -> None:
+        """A DST-adjusted departure after 23:00 wraps to seconds since midnight."""
+        await mock_server.send_to_all({"type": "deltaStatus", "status": {"tds": 1}})
+        await asyncio.sleep(0.1)
+
+        with patch.object(client_mod, "_is_local_dst_active", return_value=True):
+            await wattpilot_client.set_next_trip(datetime.time(23, 30, 0))
+        await asyncio.sleep(0.1)
+        assert wattpilot_client.next_trip_time == 1800  # 00:30
+
     async def test_set_next_trip_with_us_dst(
         self,
         wattpilot_client: Wattpilot,
@@ -2213,6 +2227,40 @@ class TestSetNextTrip:
         with pytest.raises(ValueError, match="energy_wh"):
             await wattpilot_client.set_next_trip_energy(-1)
         assert calls == []
+
+    @pytest.mark.parametrize(
+        "bad_value",
+        [float("nan"), float("inf"), float("-inf"), 4_294_967_296, 4_294_967_295.6],
+    )
+    async def test_set_next_trip_energy_rejects_unwritable_without_writing(
+        self,
+        wattpilot_client: Wattpilot,
+        monkeypatch: pytest.MonkeyPatch,
+        bad_value: float,
+    ) -> None:
+        """Non-finite or above-uint32 values raise ValueError before esk or fte is written."""
+        calls: list[tuple[str, object]] = []
+
+        async def record(name: str, value: object) -> None:
+            calls.append((name, value))
+
+        monkeypatch.setattr(wattpilot_client, "set_property", record)
+        with pytest.raises(ValueError, match="energy_wh"):
+            await wattpilot_client.set_next_trip_energy(bad_value)
+        assert calls == []
+
+    async def test_set_next_trip_energy_accepts_uint32_max(
+        self, wattpilot_client: Wattpilot, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The largest uint32 value is still written."""
+        calls: list[tuple[str, object]] = []
+
+        async def record(name: str, value: object) -> None:
+            calls.append((name, value))
+
+        monkeypatch.setattr(wattpilot_client, "set_property", record)
+        await wattpilot_client.set_next_trip_energy(4_294_967_295)
+        assert calls == [("esk", True), ("fte", 4_294_967_295)]
 
     async def test_set_next_trip_energy_keyword_energy_kwh_is_rejected(
         self, wattpilot_client: Wattpilot
@@ -3262,6 +3310,112 @@ class TestDisconnectInvalidationAndConnectionCallback:
 
         assert events == [True, False]
         assert wp._partial_full_status_in_progress is False
+
+    async def test_delta_before_first_full_status_does_not_mark_ready(self) -> None:
+        """Firmware 42.5 can send a deltaStatus before the fullStatus chunks.
+
+        The session must not become ready with an empty property cache (#71).
+        """
+        send_full = asyncio.Event()
+
+        async def _handler(ws: Any) -> None:
+            await ws.send(json.dumps(SAMPLE_HELLO))
+            await ws.send(json.dumps(SAMPLE_AUTH_REQUIRED))
+            async for raw in ws:
+                msg = json.loads(raw)
+                if msg["type"] == "auth":
+                    await ws.send(json.dumps(SAMPLE_AUTH_SUCCESS))
+                    await ws.send(json.dumps({"type": "deltaStatus", "status": {"rbt": 1}}))
+                    await send_full.wait()
+                    await ws.send(
+                        json.dumps({"type": "fullStatus", "partial": True, "status": {"amp": 16}})
+                    )
+                    await ws.send(
+                        json.dumps({"type": "fullStatus", "partial": False, "status": {"car": 2}})
+                    )
+
+        server = await websockets.asyncio.server.serve(_handler, "127.0.0.1", 0)
+        port = next(s.getsockname()[1] for s in server.sockets)
+        wp = Wattpilot(
+            SAMPLE_HOST,
+            SAMPLE_PASSWORD,
+            serial=SAMPLE_SERIAL,
+            connect_timeout=5.0,
+            init_timeout=5.0,
+            auto_reconnect=False,
+        )
+        wp._url = f"ws://127.0.0.1:{port}/ws"
+        observed: list[tuple[bool, int | None]] = []
+        wp.on_connection_change(lambda state: observed.append((state, wp.amp)))
+
+        connect_task = asyncio.create_task(wp.connect())
+        try:
+            for _ in range(100):
+                if wp.all_properties.get("rbt") == 1:
+                    break
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.05)
+            assert wp.properties_initialized is False
+            assert observed == []
+            assert not connect_task.done()
+
+            send_full.set()
+            await connect_task
+            assert wp.properties_initialized is True
+            assert wp.amp == 16
+            assert observed == [(True, 16)]
+        finally:
+            send_full.set()
+            if not connect_task.done():
+                with contextlib.suppress(BaseException):
+                    await connect_task
+            await wp.disconnect()
+            server.close()
+            await server.wait_closed()
+
+    async def test_delta_init_grace_timer_is_cancelled_on_disconnect(self) -> None:
+        """A pending delta-only grace timer must not mark a closed session ready."""
+
+        async def _handler(ws: Any) -> None:
+            await ws.send(json.dumps(SAMPLE_HELLO))
+            await ws.send(json.dumps(SAMPLE_AUTH_REQUIRED))
+            async for raw in ws:
+                msg = json.loads(raw)
+                if msg["type"] == "auth":
+                    await ws.send(json.dumps(SAMPLE_AUTH_SUCCESS))
+                    await ws.send(json.dumps({"type": "deltaStatus", "status": {"amp": 7}}))
+
+        server = await websockets.asyncio.server.serve(_handler, "127.0.0.1", 0)
+        port = next(s.getsockname()[1] for s in server.sockets)
+        wp = Wattpilot(
+            SAMPLE_HOST,
+            SAMPLE_PASSWORD,
+            serial=SAMPLE_SERIAL,
+            connect_timeout=5.0,
+            init_timeout=5.0,
+            auto_reconnect=False,
+        )
+        wp._url = f"ws://127.0.0.1:{port}/ws"
+        events: list[bool] = []
+        wp.on_connection_change(events.append)
+        connect_task = asyncio.create_task(wp.connect())
+        try:
+            for _ in range(100):
+                if wp._delta_init_handle is not None:
+                    break
+                await asyncio.sleep(0.01)
+            assert wp._delta_init_handle is not None
+            connect_task.cancel()
+            with contextlib.suppress(BaseException):
+                await connect_task
+            await wp.disconnect()
+            assert wp._delta_init_handle is None
+            assert wp.properties_initialized is False
+            assert events == []
+        finally:
+            await wp.disconnect()
+            server.close()
+            await server.wait_closed()
 
     async def test_status_before_auth_success_still_promotes_session_ready(self) -> None:
         async def _handler(ws: Any) -> None:

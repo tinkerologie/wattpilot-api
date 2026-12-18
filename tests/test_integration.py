@@ -294,23 +294,37 @@ class TestRealDeviceNextTrip:
     """Tests for set_next_trip from issue #3."""
 
     async def test_set_next_trip_time(self, skip_if_no_device: None) -> None:
+        from wattpilot_api.client import _is_local_dst_active
+
         async with Wattpilot(INTEGRATION_HOST, INTEGRATION_PASSWORD) as wp:
             original = wp.next_trip_time
-            t = datetime.time(8, 0, 0)
-            await wp.set_next_trip(t)
-            await asyncio.sleep(0.5)
-            # Restore original if it existed
-            if original is not None:
-                await wp.set_property("ftt", original)
+            tds = wp.all_properties.get("tds")
+            expected = 8 * 3600
+            if tds is not None and int(tds) in (1, 2) and _is_local_dst_active():
+                expected += 3600
+            try:
+                await wp.set_next_trip(datetime.time(8, 0, 0))
+                await asyncio.sleep(0.5)
+                assert wp.next_trip_time == expected
+            finally:
+                if original is not None:
+                    await wp.set_property("ftt", original)
 
     async def test_set_next_trip_energy(self, skip_if_no_device: None) -> None:
         async with Wattpilot(INTEGRATION_HOST, INTEGRATION_PASSWORD) as wp:
-            original = wp.next_trip_energy
-            await wp.set_next_trip_energy(15000)
-            await asyncio.sleep(0.5)
-            # Restore original
-            if original is not None:
-                await wp.set_property("fte", original)
+            original_fte = wp.next_trip_energy
+            original_esk = wp.all_properties.get("esk")
+            try:
+                await wp.set_next_trip_energy(15000)
+                await asyncio.sleep(0.5)
+                # fte is Wh on the wire (ADR-0001), so it reads back unchanged.
+                assert wp.next_trip_energy == 15000
+                assert wp.all_properties.get("esk") is True
+            finally:
+                if original_fte is not None:
+                    await wp.set_property("fte", original_fte)
+                if original_esk is not None:
+                    await wp.set_property("esk", original_esk)
 
 
 class TestRealDeviceAcknowledgement:
