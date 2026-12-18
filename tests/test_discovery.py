@@ -464,3 +464,90 @@ class TestIsDefaultProperty:
         ha = HomeAssistantDiscovery(wp, bridge, ha_config, _make_api_def())
         # homeAssistant key present but None
         assert ha._is_default_property({"key": "amp", "homeAssistant": None}) is True
+
+
+# ---- Read-only mode and reconnect (#73) ----
+
+
+def _make_read_only_bridge(wp: MagicMock) -> MqttBridge:
+    from dataclasses import replace
+
+    bridge = MqttBridge(wp, replace(_make_mqtt_config(), read_only=True), _make_api_def())
+    bridge._client = MagicMock()
+    bridge._client.publish = AsyncMock()
+    return bridge
+
+
+class TestHomeAssistantReadOnly:
+    async def test_rw_property_becomes_sensor_and_control_is_removed(self) -> None:
+        wp = _make_mock_wp()
+        bridge = _make_read_only_bridge(wp)
+        ha = HomeAssistantDiscovery(wp, bridge, HaConfig(), _make_api_def())
+
+        await ha.discover_property("amp")
+
+        calls = bridge._client.publish.call_args_list
+        assert len(calls) == 2
+        control_topic, control_payload = calls[0].args
+        sensor_topic, sensor_payload = calls[1].args
+        assert control_topic.startswith("homeassistant/number/")
+        assert control_payload == ""  # removes a control from an earlier writable run
+        assert sensor_topic.startswith("homeassistant/sensor/")
+        sensor = json.loads(sensor_payload)
+        assert "command_topic" not in sensor
+        assert sensor["state_topic"].endswith("/state")
+
+    async def test_rw_property_with_sensor_component_has_no_command_topic(self) -> None:
+        wp = _make_mock_wp()
+        bridge = _make_read_only_bridge(wp)
+        api_def = ApiDefinition(
+            properties={
+                "fna": {
+                    "key": "fna",
+                    "jsonType": "string",
+                    "rw": "R/W",
+                    "title": "Name",
+                    "homeAssistant": {"component": "sensor", "config": {}},
+                }
+            }
+        )
+        ha = HomeAssistantDiscovery(wp, bridge, HaConfig(), api_def)
+
+        await ha.discover_property("fna")
+
+        calls = bridge._client.publish.call_args_list
+        assert len(calls) == 1
+        payload = json.loads(calls[0].args[1])
+        assert "command_topic" not in payload
+
+    async def test_writable_mode_still_advertises_command_topic(self) -> None:
+        wp = _make_mock_wp()
+        bridge = _make_bridge(wp)
+        ha = HomeAssistantDiscovery(wp, bridge, HaConfig(), _make_api_def())
+
+        await ha.discover_property("amp")
+
+        payload = json.loads(bridge._client.publish.call_args_list[0].args[1])
+        assert payload["command_topic"].endswith("/set")
+
+
+class TestHomeAssistantReconnect:
+    async def test_setup_rediscovers_after_reconnect(self) -> None:
+        wp = _make_mock_wp()
+        bridge = _make_bridge(wp)
+        ha = HomeAssistantDiscovery(wp, bridge, HaConfig(), _make_api_def())
+        await ha.setup()
+        await ha.setup()  # a second setup does not register twice
+        assert len(bridge._connection_callbacks) == 1
+
+        bridge._client.publish.reset_mock()
+        await bridge._notify_connection_change(False)
+        bridge._client.publish.assert_not_called()
+
+        await bridge._notify_connection_change(True)
+        topics = [c.args[0] for c in bridge._client.publish.call_args_list]
+        assert any(t.startswith("homeassistant/") for t in topics)
+
+        await ha.stop()
+        assert bridge._connection_callbacks == []
+        await ha.stop()  # a second stop is safe

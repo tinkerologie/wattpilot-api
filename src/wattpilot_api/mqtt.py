@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
 import re
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import aiomqtt
@@ -125,8 +127,17 @@ def substitute_topic(
     return s.format(**all_values)
 
 
+type BridgeConnectionCallback = Callable[[bool], Any]
+
+
 class MqttBridge:
-    """Async MQTT bridge that publishes Wattpilot property changes."""
+    """Async MQTT bridge that publishes Wattpilot property changes.
+
+    After :meth:`start`, a background task reads set commands from the broker.
+    If the broker connection is lost and ``MqttConfig.auto_reconnect`` is set,
+    the bridge reconnects with exponential backoff. :meth:`wait_closed` tells
+    the caller when the bridge stops for good.
+    """
 
     def __init__(
         self,
@@ -137,6 +148,7 @@ class MqttBridge:
         self._wp = wattpilot
         self._config = config
         self._api_def = api_def
+        # The client is None while the bridge is not connected to the broker.
         self._client: aiomqtt.Client | None = None
         self._unsubscribe_props: Any = None
         self._unsubscribe_msgs: Any = None
@@ -144,6 +156,15 @@ class MqttBridge:
         # Strong references keep fire-and-forget publish tasks alive until done
         self._publish_tasks: set[asyncio.Task[None]] = set()
         self._properties: list[str] = list(config.properties) if config.properties else []
+        self._connection_callbacks: list[BridgeConnectionCallback] = []
+        self._closed = asyncio.Event()
+        self._closed.set()
+        self._lost_error: aiomqtt.MqttError | None = None
+        # Escape the configured topic, so that regex characters in it (".", "+")
+        # match only themselves. The property name is one topic level.
+        placeholder = "WATTPILOTPROPNAME"
+        set_topic = self._subst(config.topic_property_set, {"propName": placeholder})
+        self._set_topic_re = re.compile(re.escape(set_topic).replace(placeholder, "([^/]+)", 1))
 
     @property
     def properties(self) -> list[str]:
@@ -153,34 +174,42 @@ class MqttBridge:
     def properties(self, value: list[str]) -> None:
         self._properties = value
 
+    @property
+    def connected(self) -> bool:
+        """Return ``True`` while the bridge has a connection to the broker."""
+        return self._client is not None
+
+    @property
+    def read_only(self) -> bool:
+        """Return ``True`` if the bridge does not accept set commands."""
+        return self._config.read_only
+
+    def on_connection_change(self, callback: BridgeConnectionCallback) -> Callable[[], None]:
+        """Register a callback for broker connection changes.
+
+        The callback gets ``True`` when the bridge connects or reconnects, and
+        ``False`` when it loses the connection. It can be sync or async.
+        Exceptions in the callback are logged. Returns a function that removes
+        the callback.
+        """
+        self._connection_callbacks.append(callback)
+
+        def _unsubscribe() -> None:
+            with contextlib.suppress(ValueError):
+                self._connection_callbacks.remove(callback)
+
+        return _unsubscribe
+
     async def start(self) -> None:
         """Connect to the MQTT broker and start publishing.
 
         Registers a Last Will so the broker publishes ``offline`` (retained) on
         ``topic_available`` if the connection is lost without a clean disconnect.
+
+        Raises :class:`aiomqtt.MqttError` if the first connection fails.
         """
-        available_topic = self._subst(self._config.topic_available, {})
-        self._client = aiomqtt.Client(
-            hostname=self._config.host,
-            port=self._config.port,
-            identifier=self._config.client_id,
-            username=self._config.username,
-            password=self._config.password,
-            # Last Will: the broker publishes "offline" if this process dies without a
-            # clean disconnect, so the retained "online" value cannot go stale.
-            will=aiomqtt.Will(topic=available_topic, payload="offline", qos=0, retain=True),
-        )
-        await self._client.__aenter__()
-
-        # Publish availability
-        await self._client.publish(available_topic, payload="online", qos=0, retain=True)
-
-        # Subscribe to set commands
-        set_topic = self._subst(
-            self._config.topic_property_set,
-            {"propName": "+"},
-        )
-        await self._client.subscribe(set_topic)
+        self._lost_error = None
+        await self._connect()
 
         # Determine which properties to publish
         if not self._properties:
@@ -189,8 +218,11 @@ class MqttBridge:
         # Register property callback
         self._unsubscribe_props = self._wp.on_property_change(self._on_property_change)
 
-        # Start listening for MQTT messages
-        self._listen_task = asyncio.create_task(self._listen_loop())
+        self._closed.clear()
+        await self._notify_connection_change(True)
+
+        # Read set commands and reconnect in the background
+        self._listen_task = asyncio.create_task(self._run())
 
     async def stop(self) -> None:
         """Disconnect from the MQTT broker."""
@@ -205,10 +237,25 @@ class MqttBridge:
             self._unsubscribe_props = None
 
         if self._client is not None:
+            client, self._client = self._client, None
             available_topic = self._subst(self._config.topic_available, {})
-            await self._client.publish(available_topic, payload="offline", qos=0, retain=True)
-            await self._client.__aexit__(None, None, None)
-            self._client = None
+            with contextlib.suppress(aiomqtt.MqttError):
+                await client.publish(available_topic, payload="offline", qos=0, retain=True)
+            await client.__aexit__(None, None, None)
+
+        self._lost_error = None
+        self._closed.set()
+
+    async def wait_closed(self) -> None:
+        """Wait until the bridge stops.
+
+        Returns after :meth:`stop`. Raises the last :class:`aiomqtt.MqttError`
+        if the bridge lost the broker connection and does not reconnect, because
+        ``auto_reconnect`` is off or ``reconnect_max_attempts`` failed in a row.
+        """
+        await self._closed.wait()
+        if self._lost_error is not None:
+            raise self._lost_error
 
     async def publish_property(
         self,
@@ -217,7 +264,10 @@ class MqttBridge:
         *,
         force: bool = False,
     ) -> None:
-        """Publish a single property value to MQTT."""
+        """Publish a single property value to MQTT.
+
+        Does nothing while the bridge is not connected to the broker.
+        """
         if self._client is None:
             return
 
@@ -242,6 +292,8 @@ class MqttBridge:
 
     def _on_property_change(self, name: str, value: Any) -> None:
         """Sync callback — schedules async publish."""
+        if self._client is None:
+            return
         pd = self._api_def.properties.get(name)
         if pd is None:
             return
@@ -254,19 +306,133 @@ class MqttBridge:
         if not task.cancelled() and (exc := task.exception()) is not None:
             _LOGGER.error("MQTT publish failed: %s", exc)
 
-    async def _listen_loop(self) -> None:  # pragma: no cover
-        """Listen for incoming MQTT set-value commands."""
-        assert self._client is not None
-        async for message in self._client.messages:
-            await self._on_mqtt_message(message)
+    # ---- Internal: connection lifecycle ----
+
+    async def _connect(self) -> None:
+        """Open a new broker connection, publish ``online`` and subscribe.
+
+        A new client is made for each connection: after an unexpected disconnect,
+        an aiomqtt 2.x client does not wait for the next CONNACK.
+        """
+        available_topic = self._subst(self._config.topic_available, {})
+        client = aiomqtt.Client(
+            hostname=self._config.host,
+            port=self._config.port,
+            identifier=self._config.client_id,
+            username=self._config.username,
+            password=self._config.password,
+            # Last Will: the broker publishes "offline" if this process dies without a
+            # clean disconnect, so the retained "online" value cannot go stale.
+            will=aiomqtt.Will(topic=available_topic, payload="offline", qos=0, retain=True),
+        )
+        await client.__aenter__()
+        try:
+            await client.publish(available_topic, payload="online", qos=0, retain=True)
+            if not self._config.read_only:
+                set_topic = self._subst(self._config.topic_property_set, {"propName": "+"})
+                await client.subscribe(set_topic)
+        except BaseException:
+            # Also on cancellation (stop() during a reconnect): close the new client.
+            with contextlib.suppress(Exception):
+                await client.__aexit__(None, None, None)
+            raise
+        self._client = client
+
+    async def _run(self) -> None:
+        """Read set commands, and reconnect when the broker connection is lost."""
+        try:
+            while True:
+                error = await self._listen()
+                await self._handle_connection_loss(error)
+                if not await self._reconnect(error):
+                    return
+        finally:
+            self._closed.set()
+
+    async def _listen(self) -> aiomqtt.MqttError:
+        """Process set commands until the connection is lost; return the error."""
+        client = self._client
+        if client is None:  # pragma: no cover - _run only listens when connected
+            return aiomqtt.MqttError("Not connected")
+        try:
+            async for message in client.messages:
+                await self._on_mqtt_message(message)
+        except aiomqtt.MqttError as exc:
+            return exc
+        return aiomqtt.MqttError("MQTT message stream ended")
+
+    async def _handle_connection_loss(self, error: aiomqtt.MqttError) -> None:
+        client, self._client = self._client, None
+        _LOGGER.warning("Lost connection to MQTT broker: %s", error)
+        if client is not None:
+            # Releases the client; it returns at once after an unexpected disconnect.
+            with contextlib.suppress(aiomqtt.MqttError):
+                await client.__aexit__(None, None, None)
+        await self._notify_connection_change(False)
+
+    async def _reconnect(self, error: aiomqtt.MqttError) -> bool:
+        """Reconnect with exponential backoff. Return ``False`` to give up."""
+        if not self._config.auto_reconnect:
+            self._lost_error = error
+            _LOGGER.error("MQTT broker connection lost and auto_reconnect is off")
+            return False
+
+        delay = self._config.reconnect_delay_min
+        attempts = 0
+        while True:
+            max_attempts = self._config.reconnect_max_attempts
+            if max_attempts is not None and attempts >= max_attempts:
+                self._lost_error = error
+                _LOGGER.error(
+                    "Giving up on the MQTT broker after %d reconnect attempts: %s",
+                    attempts,
+                    error,
+                )
+                return False
+            _LOGGER.info("Reconnecting to MQTT broker in %.1fs...", delay)
+            await asyncio.sleep(delay)
+            attempts += 1
+            try:
+                await self._connect()
+            except aiomqtt.MqttError as exc:
+                error = exc
+                _LOGGER.warning("MQTT reconnect attempt %d failed: %s", attempts, exc)
+                delay = min(delay * 2, self._config.reconnect_delay_max)
+                continue
+            _LOGGER.info("Reconnected to MQTT broker")
+            await self._republish_properties()
+            await self._notify_connection_change(True)
+            return True
+
+    async def _republish_properties(self) -> None:
+        """Publish the current values again after a reconnect.
+
+        A broker that restarts without persistence loses the retained values.
+        """
+        all_props = self._wp.all_properties
+        for name in self._properties:
+            pd = self._api_def.properties.get(name)
+            if pd is not None and name in all_props:
+                try:
+                    await self.publish_property(pd, all_props[name])
+                except aiomqtt.MqttError as exc:
+                    _LOGGER.warning("Republish of '%s' failed: %s", name, exc)
+                    return
+
+    async def _notify_connection_change(self, connected: bool) -> None:
+        for callback in list(self._connection_callbacks):
+            try:
+                result = callback(connected)
+                if inspect.isawaitable(result):
+                    await result
+            except Exception:
+                _LOGGER.exception("MQTT connection callback failed")
 
     async def _on_mqtt_message(self, message: aiomqtt.Message) -> None:
         """Handle an incoming MQTT message (property set command)."""
-        set_pattern = self._subst(
-            self._config.topic_property_set,
-            {"propName": "([^/]+)"},
-        )
-        match = re.match(set_pattern, str(message.topic))
+        if self._config.read_only:
+            return
+        match = self._set_topic_re.fullmatch(str(message.topic))
         if not match:
             return
 
@@ -280,10 +446,15 @@ class MqttBridge:
             return
 
         raw_payload = message.payload
-        payload_str = (
-            raw_payload.decode("utf-8") if isinstance(raw_payload, bytes) else str(raw_payload)
-        )
-        value = decode_property(pd, payload_str)
+        try:
+            payload_str = (
+                raw_payload.decode("utf-8") if isinstance(raw_payload, bytes) else str(raw_payload)
+            )
+            value = decode_property(pd, payload_str)
+        except (ValueError, TypeError) as exc:
+            # A malformed payload must not stop processing further MQTT commands.
+            _LOGGER.error("Invalid MQTT set payload for '%s': %r (%s)", name, raw_payload, exc)
+            return
         _LOGGER.info("MQTT set command: %s = %s", name, value)
         try:
             await self._wp.set_property(name, value)

@@ -44,8 +44,6 @@ This library implements a reverse-engineered WebSocket API for Fronius Wattpilot
 ### Dependency Management (OWASP A06)
 
 - **Dependabot** is enabled for `pip` (Python) dependencies and `github-actions` dependencies. It makes updates weekly.
-- **Bandit** SAST runs on `src/` as a pre-commit hook.
-- The maintainers run **pip-audit** and **Bandit** before each release.
 
 ### CI/CD Pipeline (OWASP A05, A08)
 

@@ -104,6 +104,13 @@ export MQTT_HOST=your_mqtt_broker
 # Optional, only if the broker requires authentication
 export MQTT_USERNAME=your_mqtt_user
 export MQTT_PASSWORD=your_mqtt_password
+# Optional: publish values only, and do not accept set commands
+export MQTT_READ_ONLY=true
+# Optional: reconnect settings (defaults: true, 1, 60, no limit)
+export MQTT_AUTO_RECONNECT=true
+export MQTT_RECONNECT_DELAY_MIN=1
+export MQTT_RECONNECT_DELAY_MAX=60
+export MQTT_RECONNECT_MAX_ATTEMPTS=10
 export HA_ENABLED=true
 wattpilotshell
 ```
@@ -282,6 +289,32 @@ async with Wattpilot("192.168.1.100", "password") as wp:
 ```
 
 `MqttBridge.start()` registers an MQTT Last Will on `topic_available`. If the process stops without a clean disconnect, the broker publishes the retained value `offline`. `repr()` of `MqttConfig` does not show the password.
+
+#### Broker reconnect
+
+If the bridge loses the connection to the broker, it reconnects automatically. The bridge does these steps:
+
+1. It waits `reconnect_delay_min` seconds (default 1). After each failed attempt, it doubles the wait, to a maximum of `reconnect_delay_max` seconds (default 60).
+2. It makes a new connection and publishes `online` again.
+3. It subscribes to the set topics again.
+4. It publishes the current value of each selected property again. This is necessary if the broker restarts without persistence.
+
+`HomeAssistantDiscovery` also sends its discovery configs again after a reconnect.
+
+To stop after a number of failed attempts in a sequence, set `reconnect_max_attempts`. To disable the reconnect, set `auto_reconnect=False`. Use `wait_closed()` to know when the bridge stops for good:
+
+```python
+bridge = MqttBridge(wp, MqttConfig(host="localhost", reconnect_max_attempts=10), api_def)
+bridge.on_connection_change(lambda connected: print("broker connected:", connected))
+await bridge.start()
+await bridge.wait_closed()  # raises aiomqtt.MqttError when the bridge stops reconnecting
+```
+
+`wait_closed()` returns without an error after `stop()`. A container can let the error stop the process, and the container runtime can then start it again.
+
+#### Read-only mode
+
+Set `read_only=True` to publish values only. In read-only mode, the bridge does not subscribe to the set topics and does not write MQTT commands to the charger. `HomeAssistantDiscovery` shows writable properties as sensors without a `command_topic`. It also removes the retained control config of an earlier writable run.
 
 ## Home Assistant Discovery
 
