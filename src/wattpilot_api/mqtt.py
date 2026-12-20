@@ -128,6 +128,19 @@ def substitute_topic(
 
 
 type BridgeConnectionCallback = Callable[[bool], Any]
+type CommandHandler = Callable[[aiomqtt.Message], Any]
+
+
+def _topic_matches(topic_filter: str, topic: str) -> bool:
+    """Return ``True`` if *topic* matches the MQTT topic filter (``+`` and ``#``)."""
+    filter_levels = topic_filter.split("/")
+    topic_levels = topic.split("/")
+    for index, level in enumerate(filter_levels):
+        if level == "#":
+            return True
+        if index >= len(topic_levels) or level not in ("+", topic_levels[index]):
+            return False
+    return len(filter_levels) == len(topic_levels)
 
 
 class MqttBridge:
@@ -157,6 +170,7 @@ class MqttBridge:
         self._publish_tasks: set[asyncio.Task[None]] = set()
         self._properties: list[str] = list(config.properties) if config.properties else []
         self._connection_callbacks: list[BridgeConnectionCallback] = []
+        self._commands: list[tuple[str, CommandHandler]] = []
         self._closed = asyncio.Event()
         self._closed.set()
         self._lost_error: aiomqtt.MqttError | None = None
@@ -199,6 +213,30 @@ class MqttBridge:
                 self._connection_callbacks.remove(callback)
 
         return _unsubscribe
+
+    def add_command(self, topic_filter: str, handler: CommandHandler) -> Callable[[], None]:
+        """Register a handler for an own command topic.
+
+        *topic_filter* is an MQTT topic filter (``+`` and ``#`` are allowed). The bridge
+        subscribes to it on every broker connection, also after a reconnect and also in
+        read-only mode. *handler* gets the :class:`aiomqtt.Message` and can be sync or
+        async. A message that matches a filter is not handled as a property set command.
+        An exception in a handler is logged and does not stop the bridge.
+
+        Call this before :meth:`start`. Raises :class:`RuntimeError` while the bridge is
+        connected, because the topic would not be subscribed. Returns a function that
+        removes the handler.
+        """
+        if self.connected:
+            raise RuntimeError("add_command() must be called before start()")
+        entry = (topic_filter, handler)
+        self._commands.append(entry)
+
+        def _remove() -> None:
+            with contextlib.suppress(ValueError):
+                self._commands.remove(entry)
+
+        return _remove
 
     async def start(self) -> None:
         """Connect to the MQTT broker and start publishing.
@@ -331,7 +369,8 @@ class MqttBridge:
             if not self._config.read_only:
                 set_topic = self._subst(self._config.topic_property_set, {"propName": "+"})
                 await client.subscribe(set_topic)
-            for topic in self._config.extra_subscriptions:
+            extra = [*self._config.extra_subscriptions, *(f for f, _ in self._commands)]
+            for topic in dict.fromkeys(extra):
                 await client.subscribe(topic)
         except BaseException:
             # Also on cancellation (stop() during a reconnect): close the new client.
@@ -431,7 +470,12 @@ class MqttBridge:
                 _LOGGER.exception("MQTT connection callback failed")
 
     async def _on_mqtt_message(self, message: aiomqtt.Message) -> None:
-        """Handle an incoming MQTT message (property set command)."""
+        """Handle an incoming MQTT message (own command or property set command)."""
+        topic = str(message.topic)
+        handlers = [(f, h) for f, h in self._commands if _topic_matches(f, topic)]
+        if handlers:
+            await self._run_commands(handlers, message)
+            return
         if self._config.read_only:
             return
         match = self._set_topic_re.fullmatch(str(message.topic))
@@ -463,6 +507,18 @@ class MqttBridge:
         except WattpilotError as exc:
             # One rejected write must not stop processing further MQTT commands.
             _LOGGER.error("MQTT set command for '%s' failed: %s", name, exc)
+
+    async def _run_commands(
+        self, handlers: list[tuple[str, CommandHandler]], message: aiomqtt.Message
+    ) -> None:
+        for topic_filter, handler in handlers:
+            try:
+                result = handler(message)
+                if inspect.isawaitable(result):
+                    await result
+            except Exception as exc:
+                # One failing handler must not stop processing further MQTT commands.
+                _LOGGER.error("MQTT command handler for '%s' failed: %s", topic_filter, exc)
 
     def _subst(self, template: str, extra: dict[str, str]) -> str:
         return substitute_topic(

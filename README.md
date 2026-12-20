@@ -334,6 +334,19 @@ bridge = MyBridge(
 )
 ```
 
+#### Own command topics
+
+`MqttBridge.add_command(topic_filter, handler)` registers a handler for an own command topic without a subclass. The filter can use `+` and `#`. The handler gets the `aiomqtt.Message` and can be sync or async. The bridge subscribes to the filter on every connection, also after a reconnect and also in read-only mode. A message that matches a filter does not reach the property set handling. A handler that raises an exception is logged, and the bridge goes on. Call `add_command()` before `start()`; it raises `RuntimeError` while the bridge is connected. It returns a function that removes the handler.
+
+```python
+async def refresh(message: aiomqtt.Message) -> None: ...
+
+
+bridge = MqttBridge(wp, MqttConfig(host="localhost"), api_def)
+bridge.add_command("wattpilot/refresh/set", refresh)
+await bridge.start()
+```
+
 #### Running the bridge in Docker
 
 [`wattpilot-mqtt-bridge`](https://github.com/sidey79/wattpilot-mqtt-bridge) is a separate community project that runs `Wattpilot` and `MqttBridge` as a long-lived container, for use without an interactive terminal. It is published as the image `ghcr.io/sidey79/wattpilot-mqtt-bridge`. It is read-only by default, accepts the charger password from a file or a Docker secret, and exits when the broker is lost so that the container runtime can restart it. It is not maintained by this project; see its README for setup and supported versions.
