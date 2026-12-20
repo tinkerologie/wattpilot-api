@@ -93,6 +93,9 @@ class MqttConfig:
     messages: list[str] = field(default_factory=list)
     # Do not subscribe to set topics and do not write MQTT commands to the charger.
     read_only: bool = False
+    # Additional topic filters to subscribe to on every broker connection (also after a
+    # reconnect, also in read-only mode). A subclass handles the messages in _on_mqtt_message.
+    extra_subscriptions: list[str] = field(default_factory=list)
     # Reconnect to the broker with exponential backoff after a connection loss.
     auto_reconnect: bool = True
     reconnect_delay_min: float = 1.0

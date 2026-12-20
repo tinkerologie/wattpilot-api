@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `MqttConfig.extra_subscriptions` (default empty). `MqttBridge` subscribes to these topic filters on every broker connection, so also after a reconnect and also in read-only mode. A subclass that handles its own command topics no longer has to override `_connect()` to subscribe ([#76](https://github.com/tinkerologie/wattpilot-api/issues/76)).
 - The README links the community project [`wattpilot-mqtt-bridge`](https://github.com/sidey79/wattpilot-mqtt-bridge), which runs `MqttBridge` as a container (`ghcr.io/sidey79/wattpilot-mqtt-bridge`) ([#60](https://github.com/tinkerologie/wattpilot-api/issues/60)).
 
 ## [1.9.0] - 2026-12-19

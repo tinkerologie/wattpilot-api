@@ -316,6 +316,24 @@ await bridge.wait_closed()  # raises aiomqtt.MqttError when the bridge stops rec
 
 Set `read_only=True` to publish values only. In read-only mode, the bridge does not subscribe to the set topics and does not write MQTT commands to the charger. `HomeAssistantDiscovery` shows writable properties as sensors without a `command_topic`. It also removes the retained control config of an earlier writable run.
 
+#### Extra subscriptions
+
+`MqttConfig.extra_subscriptions` is a list of additional topic filters. The bridge subscribes to them on the first connection and again after every reconnect, also in read-only mode. The bridge itself handles only the property set topics. A subclass handles the messages of the extra topics in `_on_mqtt_message()`:
+
+```python
+class MyBridge(MqttBridge):
+    async def _on_mqtt_message(self, message: aiomqtt.Message) -> None:
+        if str(message.topic) == "wattpilot/refresh/set":
+            ...  # own command
+        else:
+            await super()._on_mqtt_message(message)
+
+
+bridge = MyBridge(
+    wp, MqttConfig(host="localhost", extra_subscriptions=["wattpilot/refresh/set"]), api_def
+)
+```
+
 #### Running the bridge in Docker
 
 [`wattpilot-mqtt-bridge`](https://github.com/sidey79/wattpilot-mqtt-bridge) is a separate community project that runs `Wattpilot` and `MqttBridge` as a long-lived container, for use without an interactive terminal. It is published as the image `ghcr.io/sidey79/wattpilot-mqtt-bridge`. It is read-only by default, accepts the charger password from a file or a Docker secret, and exits when the broker is lost so that the container runtime can restart it. It is not maintained by this project; see its README for setup and supported versions.
