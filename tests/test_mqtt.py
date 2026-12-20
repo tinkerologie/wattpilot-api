@@ -875,6 +875,57 @@ class TestMqttBridgeConnectionCallbacks:
         assert seen == []
 
 
+class TestMqttBridgeExtraSubscriptions:
+    async def test_subscribed_on_start_and_after_reconnect(self) -> None:
+        broker = _FakeBroker()
+        bridge = MqttBridge(
+            _make_mock_wp(),
+            _fast_config(extra_subscriptions=["wattpilot/refresh/set", "wattpilot/x/+/set"]),
+            _make_api_def(),
+        )
+        events: list[bool] = []
+        bridge.on_connection_change(events.append)
+        expected = [
+            "wattpilot/properties/+/set",
+            "wattpilot/refresh/set",
+            "wattpilot/x/+/set",
+        ]
+        with patch("wattpilot_api.mqtt.aiomqtt.Client", side_effect=broker.factory):
+            await bridge.start()
+            assert broker.subscribed == expected
+            broker.subscribed.clear()
+            broker.clients[0].drop()
+            await _wait_until(lambda: len(events) == 3)
+            assert broker.subscribed == expected
+            await bridge.stop()
+
+    async def test_subscribed_in_read_only_mode(self) -> None:
+        broker = _FakeBroker()
+        bridge = MqttBridge(
+            _make_mock_wp(),
+            _fast_config(read_only=True, extra_subscriptions=["wattpilot/refresh/set"]),
+            _make_api_def(),
+        )
+        with patch("wattpilot_api.mqtt.aiomqtt.Client", side_effect=broker.factory):
+            await bridge.start()
+            assert broker.subscribed == ["wattpilot/refresh/set"]
+            await bridge.stop()
+
+    async def test_base_bridge_ignores_extra_topic_messages(self) -> None:
+        wp = _make_mock_wp()
+        bridge = MqttBridge(
+            wp, _fast_config(extra_subscriptions=["wattpilot/refresh/set"]), _make_api_def()
+        )
+        msg = MagicMock()
+        msg.topic = "wattpilot/refresh/set"
+        msg.payload = b"1"
+        await bridge._on_mqtt_message(msg)
+        wp.set_property.assert_not_called()
+
+    def test_default_is_empty(self) -> None:
+        assert MqttConfig().extra_subscriptions == []
+
+
 class TestMqttBridgeReadOnly:
     async def test_read_only_does_not_subscribe_or_write(self) -> None:
         broker = _FakeBroker()

@@ -331,6 +331,8 @@ class MqttBridge:
             if not self._config.read_only:
                 set_topic = self._subst(self._config.topic_property_set, {"propName": "+"})
                 await client.subscribe(set_topic)
+            for topic in self._config.extra_subscriptions:
+                await client.subscribe(topic)
         except BaseException:
             # Also on cancellation (stop() during a reconnect): close the new client.
             with contextlib.suppress(Exception):
