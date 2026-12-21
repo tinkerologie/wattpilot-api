@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.9.1] - 2026-12-21
+## [1.10.0] - 2026-12-21
 
 ### Added
 - `MqttBridge.add_command(topic_filter, handler)` registers a public handler for an own command topic. The bridge subscribes to the filter on every broker connection and calls the handler for matching messages, so a project does not have to override `_on_mqtt_message()`. A failing handler is logged and does not stop the bridge ([#78](https://github.com/tinkerologie/wattpilot-api/issues/78)).
