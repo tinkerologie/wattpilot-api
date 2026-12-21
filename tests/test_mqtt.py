@@ -14,6 +14,7 @@ from wattpilot_api.definition import ApiDefinition, load_api_definition
 from wattpilot_api.models import MqttConfig
 from wattpilot_api.mqtt import (
     MqttBridge,
+    _topic_matches,
     decode_property,
     encode_property,
     map_property,
@@ -924,6 +925,107 @@ class TestMqttBridgeExtraSubscriptions:
 
     def test_default_is_empty(self) -> None:
         assert MqttConfig().extra_subscriptions == []
+
+
+class TestMqttBridgeAddCommand:
+    @pytest.mark.parametrize(
+        ("topic_filter", "topic", "expected"),
+        [
+            ("a/b", "a/b", True),
+            ("a/b", "a/c", False),
+            ("a/+/c", "a/x/c", True),
+            ("a/+/c", "a/x/d", False),
+            ("a/+", "a/x/c", False),
+            ("a/b/c", "a/b", False),
+            ("a/#", "a/x/c", True),
+            ("a/#", "a", True),
+            ("#", "x/y", True),
+        ],
+    )
+    def test_topic_matching(self, topic_filter: str, topic: str, expected: bool) -> None:
+        assert _topic_matches(topic_filter, topic) is expected
+
+    async def test_handlers_run_sync_and_async_also_read_only(self) -> None:
+        wp = _make_mock_wp()
+        bridge = MqttBridge(wp, _fast_config(read_only=True), _make_api_def())
+        seen: list[str] = []
+
+        async def async_handler(message: Any) -> None:
+            seen.append(f"async:{message.topic}")
+
+        bridge.add_command("wattpilot/refresh/set", lambda m: seen.append(f"sync:{m.topic}"))
+        bridge.add_command("wattpilot/x/+/set", async_handler)
+        for topic in ("wattpilot/refresh/set", "wattpilot/x/1/set", "wattpilot/other"):
+            msg = MagicMock()
+            msg.topic = topic
+            msg.payload = b"1"
+            await bridge._on_mqtt_message(msg)
+        assert seen == ["sync:wattpilot/refresh/set", "async:wattpilot/x/1/set"]
+        wp.set_property.assert_not_called()
+
+    async def test_command_match_skips_property_set_handling(self) -> None:
+        wp = _make_mock_wp()
+        bridge = MqttBridge(wp, _fast_config(), _make_api_def())
+        seen: list[Any] = []
+        bridge.add_command("wattpilot/properties/amp/set", seen.append)
+        msg = MagicMock()
+        msg.topic = "wattpilot/properties/amp/set"
+        msg.payload = b"16"
+        await bridge._on_mqtt_message(msg)
+        assert len(seen) == 1
+        wp.set_property.assert_not_called()
+
+    async def test_failing_handler_is_logged_and_others_run(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        bridge = MqttBridge(_make_mock_wp(), _fast_config(), _make_api_def())
+        seen: list[Any] = []
+
+        def boom(_message: Any) -> None:
+            raise ValueError("bad payload")
+
+        bridge.add_command("wattpilot/cmd", boom)
+        bridge.add_command("wattpilot/cmd", seen.append)
+        msg = MagicMock()
+        msg.topic = "wattpilot/cmd"
+        with caplog.at_level("ERROR"):
+            await bridge._on_mqtt_message(msg)
+        assert len(seen) == 1
+        assert "bad payload" in caplog.text
+
+    async def test_subscribed_on_start_and_after_reconnect_without_duplicates(self) -> None:
+        broker = _FakeBroker()
+        bridge = MqttBridge(
+            _make_mock_wp(),
+            _fast_config(extra_subscriptions=["wattpilot/refresh/set"]),
+            _make_api_def(),
+        )
+        bridge.add_command("wattpilot/refresh/set", lambda m: None)
+        bridge.add_command("wattpilot/cmd/+", lambda m: None)
+        events: list[bool] = []
+        bridge.on_connection_change(events.append)
+        expected = ["wattpilot/properties/+/set", "wattpilot/refresh/set", "wattpilot/cmd/+"]
+        with patch("wattpilot_api.mqtt.aiomqtt.Client", side_effect=broker.factory):
+            await bridge.start()
+            assert broker.subscribed == expected
+            broker.subscribed.clear()
+            broker.clients[0].drop()
+            await _wait_until(lambda: len(events) == 3)
+            assert broker.subscribed == expected
+            await bridge.stop()
+
+    async def test_add_command_while_connected_raises_and_remove_works(self) -> None:
+        broker = _FakeBroker()
+        bridge = MqttBridge(_make_mock_wp(), _fast_config(), _make_api_def())
+        remove = bridge.add_command("wattpilot/cmd", lambda m: None)
+        remove()
+        remove()  # a second call does nothing
+        with patch("wattpilot_api.mqtt.aiomqtt.Client", side_effect=broker.factory):
+            await bridge.start()
+            assert broker.subscribed == ["wattpilot/properties/+/set"]
+            with pytest.raises(RuntimeError, match="before start"):
+                bridge.add_command("wattpilot/cmd", lambda m: None)
+            await bridge.stop()
 
 
 class TestMqttBridgeReadOnly:
